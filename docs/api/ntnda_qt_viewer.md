@@ -4,6 +4,7 @@ Lightweight Qt live image viewer for EPICS NTNDArray PVs (and plain waveform PVs
 Built on pyqtgraph and p4p.
 
 Author: Jakub Wlodek
+
 ## Classes
 Classe | Description
 --- | ---
@@ -19,6 +20,7 @@ Subscribes to an image PV and emits frames as numpy arrays.
 
 The monitor callback runs in a worker thread; frames are forwarded to the
 Qt main thread through the ``new_frame`` signal.
+
 ### Attributes
 Attribute | Type | Optional | Default | Description
 --- | --- | --- | --- | ---
@@ -27,10 +29,12 @@ raw_waveform | bool | True | None | Treat the PV as a flat array instead of an N
 image_shape | tuple of int or None | True | None | ``(rows, cols)`` used to reshape flat arrays.
 color | bool | True | None | Flat arrays are interleaved RGB. Default ``False``.
 use_ca | bool | True | None | Monitor over Channel Access instead of PVAccess. Only valid with ``raw_waveform=True``. Default ``False``.
+
 ### Raises
 Error | Description
 --- | ---
 ValueError | If ``raw_waveform`` is set without ``image_shape``, or ``use_ca`` is set without ``raw_waveform``.
+
 ### Methods
 Method | Description
 --- | ---
@@ -58,6 +62,7 @@ Live image viewer for EPICS NTNDArray (or flat waveform) PVs.
 Shows the image with draggable crosshair lines, linked horizontal and
 vertical pixel profile plots, ROI overlays backed by areaDetector ROI
 plugin PVs, and a settings menu for scaling, colormap and layout.
+
 ### Attributes
 Attribute | Type | Optional | Default | Description
 --- | --- | --- | --- | ---
@@ -85,10 +90,12 @@ auto_scale_method | {"percentile", "sigma", "minmax"} | True | None | How levels
 auto_scale_percentiles | tuple of float | True | None | Low and high clip percentiles for ``"percentile"``. Default ``(0.1, 99.9)``.
 auto_scale_n_sigma | float | True | None | N for ``"sigma"``: median +/- N robust standard deviations. Default ``3.0``.
 push_frame | callable or None | True | None | Registration function called once with :meth:`push_frame`, e.g. ``camera.subscribe``. When given (callback mode) the viewer never talks to CA/PVA: frames come only from the hook and ROIs are kept in memory. Default ``None`` reads frames and ROIs from PVs.
+
 ### Raises
 Error | Description
 --- | ---
 ValueError | If an option is out of range or options are combined invalidly.
+
 ### Methods
 Method | Description
 --- | ---
@@ -140,10 +147,12 @@ Intended to be registered as a hook/callback with an in-process data
 source. Safe to call from any thread; the frame is copied and shown
 on the Qt main thread, subject to the max framerate. Frames are
 dropped while the viewer is stopped.
+
 #### Parameters
 Parameter | Type | Optional | Default | Description
 --- | --- | --- | --- | ---
 image | numpy.ndarray | False | N/A | ``(rows, cols)`` mono or ``(rows, cols, 3)`` RGB image.
+
 #### Raises
 Error | Description
 --- | ---
@@ -180,6 +189,7 @@ Colors of the viewer's plot elements.
 
 Each color is any name :class:`QColor` accepts, such as ``"#1e1e1e"`` or
 ``"white"``.
+
 ### Attributes
 Attribute | Type | Optional | Default | Description
 --- | --- | --- | --- | ---
@@ -187,11 +197,13 @@ background | str | True | None | Background of the image and profile plot area. 
 axes | str | True | None | Profile plot axis lines, ticks, tick labels and titles. Default ``"#969696"``.
 profile_curves | str | True | None | Horizontal and vertical profile curves. Default ``"#00ffff"``.
 profile_lines | str | True | None | Crosshair (profile) lines drawn on the image. Default ``"#ffff00"``.
-roi | sequence of str | True | green | Colors of the first ROIs' outlines and labels, in order. ROIs beyond these get generated colors with hues as far as possible from those already in use; generation is deterministic, so a given ROI always gets the same color. An empty sequence generates every ROI's color. Hovered outlines use a lighter shade. Default green, yellow, cyan and pink.
+roi | sequence of str | True | None | Colors of the first ROIs' outlines and labels, in order. ROIs beyond these get generated colors with hues as far as possible from those already in use; generation is deterministic, so a given ROI always gets the same color. An empty sequence generates every ROI's color. Hovered outlines use a lighter shade. ROI1 to ROI4 start out green, yellow, cyan and pink.
+
 ### Raises
 Error | Description
 --- | ---
 ValueError | If a color name is invalid.
+
 ### Methods
 Method | Description
 --- | ---

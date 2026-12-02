@@ -93,8 +93,8 @@ class ViewerColors:
         these get generated colors with hues as far as possible from those
         already in use; generation is deterministic, so a given ROI always
         gets the same color. An empty sequence generates every ROI's color.
-        Hovered outlines use a lighter shade. Default green, yellow, cyan
-        and pink.
+        Hovered outlines use a lighter shade. ROI1 to ROI4 start out green,
+        yellow, cyan and pink.
 
     Raises
     ------

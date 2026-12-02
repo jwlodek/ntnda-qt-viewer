@@ -31,6 +31,23 @@ def _run(*args: str) -> None:
     subprocess.run([sys.executable, *args], cwd=ROOT, env=env, check=True)
 
 
+def _separate_headings(text: str) -> str:
+    """Put a blank line before each heading outside code fences.
+
+    npdoc2md emits headings right after tables and paragraphs, so Markdown
+    reads them as another table row or as paragraph text.
+    """
+    lines: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            in_fence = not in_fence
+        elif not in_fence and line.startswith("#") and lines and lines[-1].strip():
+            lines.append("")
+        lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
 def generate_api_docs() -> None:
     shutil.rmtree(API_DIR, ignore_errors=True)
     _run(
@@ -44,8 +61,8 @@ def generate_api_docs() -> None:
     )
     # npdoc2md links keep the heading case, but Zensical and GitHub lowercase ids.
     for page in API_DIR.glob("*.md"):
-        text = page.read_text()
-        page.write_text(_ANCHOR.sub(lambda m: f"](#{m.group(1).lower()})", text))
+        text = _ANCHOR.sub(lambda m: f"](#{m.group(1).lower()})", page.read_text())
+        page.write_text(_separate_headings(text))
 
 
 def main() -> None:

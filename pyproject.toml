@@ -39,7 +39,7 @@ codecs = [
 ntnda-qt-viewer = "ntnda_qt_viewer.__main__:main"
 
 [project.urls]
-GitHub = "https://github.com/NSLS2/ntnda-qt-viewer"
+GitHub = "https://github.com/jwlodek/ntnda-qt-viewer"
 
 [[project.authors]]
 email = "jwlodek@bnl.gov"
