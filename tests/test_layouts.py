@@ -8,7 +8,7 @@ from qtpy.QtCore import QRect, QSize
 
 def test_flow_layout_creation() -> None:
     """Test creating a _FlowLayout."""
-    from ntnda_qt_viewer._widget import _FlowLayout
+    from ntnda_qt_viewer._layouts import _FlowLayout
 
     layout = _FlowLayout()
     assert layout is not None
@@ -19,7 +19,7 @@ def test_flow_layout_creation() -> None:
 
 def test_flow_layout_with_custom_spacing() -> None:
     """Test _FlowLayout with custom spacing."""
-    from ntnda_qt_viewer._widget import _FlowLayout
+    from ntnda_qt_viewer._layouts import _FlowLayout
 
     layout = _FlowLayout(margin=5, hspacing=10, vspacing=8)
     assert layout.margin() == 5
@@ -29,7 +29,7 @@ def test_flow_layout_with_custom_spacing() -> None:
 
 def test_flow_layout_add_widget(mocker: MockerFixture) -> None:
     """Test adding widgets to _FlowLayout."""
-    from ntnda_qt_viewer._widget import _FlowLayout
+    from ntnda_qt_viewer._layouts import _FlowLayout
 
     layout = _FlowLayout()
     widget1 = mocker.MagicMock()
@@ -44,7 +44,7 @@ def test_flow_layout_add_widget(mocker: MockerFixture) -> None:
 
 def test_flow_layout_wrapping(mocker: MockerFixture) -> None:
     """Test that _FlowLayout wraps items properly."""
-    from ntnda_qt_viewer._widget import _FlowLayout
+    from ntnda_qt_viewer._layouts import _FlowLayout
 
     layout = _FlowLayout(hspacing=10, vspacing=10)
 
@@ -67,7 +67,7 @@ def test_flow_layout_wrapping(mocker: MockerFixture) -> None:
 
 def test_flow_layout_size_hint(mocker: MockerFixture) -> None:
     """Test _FlowLayout size hint calculation."""
-    from ntnda_qt_viewer._widget import _FlowLayout
+    from ntnda_qt_viewer._layouts import _FlowLayout
 
     layout = _FlowLayout()
     widget1 = mocker.MagicMock()
@@ -84,7 +84,7 @@ def test_flow_layout_size_hint(mocker: MockerFixture) -> None:
 
 def test_flow_layout_minimum_size(mocker: MockerFixture) -> None:
     """Test _FlowLayout minimum size calculation."""
-    from ntnda_qt_viewer._widget import _FlowLayout
+    from ntnda_qt_viewer._layouts import _FlowLayout
 
     layout = _FlowLayout()
     widget1 = mocker.MagicMock()

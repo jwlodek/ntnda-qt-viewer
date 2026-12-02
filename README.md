@@ -20,6 +20,7 @@ PVs, built on [pyqtgraph](https://pyqtgraph.readthedocs.io/) and
 - Set mode initializes ROI from a right-drag rectangle and then auto-exits
 - Live pixel readout (x, y, value) under the cursor
 - Connection status indicator and framerate display
+- Optional camera controls bar (exposure, image and trigger mode, number of images, acquire), following the areaDetector cam PVs or your own callbacks
 
 ## Installation
 
@@ -63,6 +64,14 @@ ntnda-qt-viewer DEV:XSPD1: --num-rois 4 --roi-suffix-pattern "ROI{}:"
 Image PV is formed as `<prefix><pva-suffix>Image`.
 
 ROI PVs are written as `<prefix><roi-suffix>{MinX,MinY,SizeX,SizeY}`.
+
+Add `--camera-controls` to set the exposure time, image and trigger modes and
+number of images, and to start or stop acquisition, through the areaDetector
+cam PVs at `<prefix><cam-suffix>` (default `cam1:`):
+
+```bash
+ntnda-qt-viewer DEV:XSPD1: --camera-controls
+```
 
 Read a plain waveform PV (e.g. an NDStdArrays `ArrayData` PV) over Channel
 Access instead of PVAccess:

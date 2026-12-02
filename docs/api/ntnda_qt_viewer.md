@@ -7,9 +7,53 @@ Author: Jakub Wlodek
 ## Classes
 Classe | Description
 --- | ---
+[CameraCallbacks](#cameracallbacks) | Setpoint callbacks that drive the camera controls instead of cam PVs.
 [NTNDAProvider](#ntndaprovider) | Subscribes to an image PV and emits frames as numpy arrays.
 [NTNDAViewerWidget](#ntndaviewerwidget) | Live image viewer for EPICS NTNDArray (or flat waveform) PVs.
 [ViewerColors](#viewercolors) | Colors of the viewer's plot elements.
+
+## CameraCallbacks
+```Python
+class CameraCallbacks(object)
+```
+Setpoint callbacks that drive the camera controls instead of cam PVs.
+
+Each callback runs on the Qt main thread when the user changes the
+matching control; a control without a callback is disabled. Report the
+camera's actual state back with
+:meth:`NTNDAViewerWidget.set_camera_readbacks`, including
+``num_images_counter=0`` when a new acquisition starts.
+### Attributes
+Attribute | Type | Optional | Default | Description
+--- | --- | --- | --- | ---
+set_exposure_time | callable or None | True | None | Called with the requested exposure time in seconds (``float``).
+set_image_mode | callable or None | True | None | Called with the requested image mode, one of ``image_modes``.
+set_trigger_mode | callable or None | True | None | Called with the requested trigger mode, one of ``trigger_modes``.
+set_num_images | callable or None | True | None | Called with the requested number of images (``int``).
+set_acquire | callable or None | True | None | Called with ``True`` to start acquiring and ``False`` to stop.
+image_modes | sequence of str | True | None | Image modes offered in the selector. The areaDetector modes Single, Multiple and Continuous unless given.
+trigger_modes | sequence of str | True | None | Trigger modes offered in the selector. Internal and External, as in the areaDetector base driver, unless given.
+### Raises
+Error | Description
+--- | ---
+ValueError | If ``image_modes`` or ``trigger_modes`` is empty.
+### Methods
+Method | Description
+--- | ---
+[callback_for](#callback_for) | Return the setpoint callback for a camera control key.
+[choices](#choices) | Options for each enum control, keyed like the readbacks.
+
+### callback_for
+```Python
+def callback_for(self, key: 'str') -> 'Callable[[object], object] | None'
+```
+Return the setpoint callback for a camera control key.
+
+### choices
+```Python
+def choices(self) -> 'dict[str, tuple[str, ...]]'
+```
+Options for each enum control, keyed like the readbacks.
 
 ## NTNDAProvider
 ```Python
@@ -85,6 +129,9 @@ auto_scale_method | {"percentile", "sigma", "minmax"} | True | None | How levels
 auto_scale_percentiles | tuple of float | True | None | Low and high clip percentiles for ``"percentile"``. Default ``(0.1, 99.9)``.
 auto_scale_n_sigma | float | True | None | N for ``"sigma"``: median +/- N robust standard deviations. Default ``3.0``.
 push_frame | callable or None | True | None | Registration function called once with :meth:`push_frame`, e.g. ``camera.subscribe``. When given (callback mode) the viewer never talks to CA/PVA: frames come only from the hook and ROIs are kept in memory. Default ``None`` reads frames and ROIs from PVs.
+show_camera_controls | bool | True | None | Show the camera controls bar (exposure time, image mode, trigger mode, number of images and an Acquire/Stop toggle) under the top row; the acquire state and images acquired appear in the status bar. Default ``False``.
+cam_suffix | str | True | None | areaDetector cam plugin suffix. Unless ``camera_callbacks`` is given, the camera controls write and monitor the PVs ``<prefix><cam_suffix>{AcquireTime,ImageMode,TriggerMode,NumImages,Acquire}`` and their ``_RBV`` readbacks, plus ``NumImagesCounter_RBV``, over PVAccess while connected. Default ``"cam1:"``.
+camera_callbacks | CameraCallbacks or None | True | None | Setpoint callbacks for the camera controls, independent of ``push_frame``. When given the camera controls never talk to PVs; report readbacks with :meth:`set_camera_readbacks`. Default ``None`` uses the cam PVs.
 ### Raises
 Error | Description
 --- | ---
@@ -93,12 +140,14 @@ ValueError | If an option is out of range or options are combined invalidly.
 Method | Description
 --- | ---
 [set_colors](#set_colors) | Recolor the background, profile plots, profile lines and ROIs.
-[start](#start) | Subscribe to the image PV and start updating the display.
-[stop](#stop) | Unsubscribe from the image PV and stop updating the display.
+[connect_stream](#connect_stream) | Subscribe to the image PV and start updating the display.
+[disconnect_stream](#disconnect_stream) | Unsubscribe from the image PV and stop updating the display.
+[set_camera_controls_visible](#set_camera_controls_visible) | Show or hide the camera controls bar.
+[set_camera_readbacks](#set_camera_readbacks) | Update the camera controls' readbacks from outside.
 [push_frame](#push_frame) | Display ``image`` directly, bypassing CA and PVA.
 [add_click_hook](#add_click_hook) | Call ``hook(x, y)`` whenever the image is left-clicked.
 [remove_click_hook](#remove_click_hook) | Remove a hook added with :meth:`add_click_hook`.
-[closeEvent](#closeevent) | Stop the image monitor and close the ROI PV context.
+[closeEvent](#closeevent) | Stop the image and camera monitors and close the ROI PV context.
 
 ### set_colors
 ```Python
@@ -111,24 +160,56 @@ Parameter | Type | Optional | Default | Description
 --- | --- | --- | --- | ---
 colors | ViewerColors | False | N/A | The new colors. Equivalent to accepting the **Colors...** dialog.
 
-### start
+### connect_stream
 ```Python
-def start(self) -> 'None'
+def connect_stream(self) -> 'None'
 ```
 Subscribe to the image PV and start updating the display.
 
 Uses the prefix currently in the prefix field. Does nothing if the
 prefix (or, for NTNDArrays, the PVA suffix) is empty. In callback
 mode (``push_frame`` given) only frames from :meth:`push_frame` are
-accepted. Equivalent to pressing **Start**.
+accepted. While connected, visible camera controls follow the cam
+PVs (unless ``camera_callbacks`` was given). Equivalent to pressing
+**Connect**.
 
-### stop
+### disconnect_stream
 ```Python
-def stop(self) -> 'None'
+def disconnect_stream(self) -> 'None'
 ```
 Unsubscribe from the image PV and stop updating the display.
 
-Safe to call when not running. Equivalent to pressing **Stop**.
+Also stops following the cam PVs. Safe to call when not connected.
+Equivalent to pressing **Disconnect**.
+
+### set_camera_controls_visible
+```Python
+def set_camera_controls_visible(self, visible: 'bool') -> 'None'
+```
+Show or hide the camera controls bar.
+
+Equivalent to toggling **Show Camera Controls** in the Settings menu.
+Hidden controls stop following the cam PVs.
+
+### set_camera_readbacks
+```Python
+def set_camera_readbacks(self, *, exposure_time: 'float | None' = None, image_mode: 'str | None' = None, trigger_mode: 'str | None' = None, num_images: 'int | None' = None, num_images_counter: 'int | None' = None, acquiring: 'bool | None' = None) -> 'None'
+```
+Update the camera controls' readbacks from outside.
+
+Meant for use with ``camera_callbacks``, to report the camera's
+actual state after a setpoint callback or any other change. Safe to
+call from any thread. Arguments left as ``None`` keep their current
+readback.
+#### Parameters
+Parameter | Type | Optional | Default | Description
+--- | --- | --- | --- | ---
+exposure_time | float or None | True | None | Exposure time in seconds.
+image_mode | str or None | True | None | Current image mode, e.g. ``"Continuous"``.
+trigger_mode | str or None | True | None | Current trigger mode, e.g. ``"Internal"``.
+num_images | int or None | True | None | Number of images per acquisition.
+num_images_counter | int or None | True | None | Images acquired so far in the current acquisition, shown in the status bar. Report ``0`` when a new acquisition starts, as areaDetector drivers do.
+acquiring | bool or None | True | None | Whether the camera is acquiring; switches the Acquire/Stop toggle.
 
 ### push_frame
 ```Python
@@ -170,7 +251,7 @@ Remove a hook added with :meth:`add_click_hook`.
 ```Python
 def closeEvent(self, event: 'QCloseEvent') -> 'None'
 ```
-Stop the image monitor and close the ROI PV context.
+Stop the image and camera monitors and close the ROI PV context.
 
 ## ViewerColors
 ```Python
