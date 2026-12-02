@@ -6,11 +6,11 @@ from argparse import ArgumentParser
 from collections.abc import Callable
 
 import numpy as np
-from qtpy.QtCore import QTimer
 from qtpy.QtWidgets import QApplication
 
 from . import __version__
-from ._sim import SIM_PATTERNS, FrameSimulator
+from ._camera import DEFAULT_CAM_SUFFIX
+from ._sim import SIM_PATTERNS, FrameSimulator, SimulatedCamera
 from ._widget import NTNDAViewerWidget
 
 __all__ = ["main"]
@@ -117,6 +117,18 @@ def main() -> None:
         "uses --image-shape and --color for the frame format",
     )
     parser.add_argument(
+        "--camera-controls",
+        action="store_true",
+        help="Show camera controls (exposure, image mode, number of images, "
+        "acquire); with --sim they drive the simulated camera",
+    )
+    parser.add_argument(
+        "--cam-suffix",
+        default=DEFAULT_CAM_SUFFIX,
+        help="areaDetector cam plugin suffix used by the camera controls, "
+        "giving PVs <prefix><cam-suffix>AcquireTime etc. (default: %(default)s)",
+    )
+    parser.add_argument(
         "--log-level",
         type=str.upper,
         choices=_LOG_LEVELS,
@@ -147,6 +159,7 @@ def main() -> None:
     app = QApplication.instance() or QApplication(sys.argv)
     try:
         hook: Callable[[Callable[[np.ndarray], None]], None] | None = None
+        camera: SimulatedCamera | None = None
         if args.sim:
             logger.info(
                 "Simulating %s pattern at %d FPS",
@@ -156,14 +169,8 @@ def main() -> None:
             simulator = FrameSimulator(
                 args.sim, image_shape or _SIM_DEFAULT_SHAPE, args.color
             )
-            sim_timer = QTimer()
-            sim_timer.setInterval(1000 // _SIM_FPS)
-
-            def register_sim(callback: Callable[[np.ndarray], None]) -> None:
-                sim_timer.timeout.connect(lambda: callback(simulator.next_frame()))
-                sim_timer.start()
-
-            hook = register_sim
+            camera = SimulatedCamera(simulator, exposure_time=1 / _SIM_FPS)
+            hook = camera.subscribe
         widget = NTNDAViewerWidget(
             prefix=args.prefix or args.sim or "",
             pva_suffix=args.pva_suffix,
@@ -182,13 +189,18 @@ def main() -> None:
             auto_scale_percentiles=tuple(args.percentiles),
             auto_scale_n_sigma=args.n_sigma,
             push_frame=hook,
+            show_camera_controls=args.camera_controls,
+            cam_suffix=args.cam_suffix,
+            camera_callbacks=camera.camera_callbacks() if camera else None,
         )
     except ValueError as exc:
         parser.error(str(exc))
     widget.resize(1024, 768)
     widget.show()
-    if args.sim:
-        widget.start()
+    if camera is not None:
+        camera.subscribe_readbacks(widget.set_camera_readbacks)
+        widget.connect_stream()
+        camera.set_acquire(True)
     sys.exit(app.exec())
 
 

@@ -31,6 +31,8 @@ The prefix is required unless `--sim` is given. The image PV is
 | `--n-sigma N` | N for sigma auto scaling: median ± N robust sigma (default 3.0). |
 | `--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}` | Logging verbosity, case-insensitive (default `WARNING`). |
 | `--sim {gradient,noise,spot,checkerboard,rings}` | Show a simulated pattern instead of reading PVs. |
+| `--camera-controls` | Show the [camera controls](#camera-controls) bar. |
+| `--cam-suffix` | areaDetector cam plugin suffix for the camera controls (default `cam1:`). |
 
 ### Plain waveform PVs
 
@@ -57,13 +59,17 @@ ntnda-qt-viewer DEV:XSPD1:image1:ArrayData --ca --raw-waveform --image-shape 102
 ### Simulated images
 
 `--sim` feeds a generated pattern at 20 FPS without any IOC, which is handy
-for trying out the viewer or its settings. It starts automatically. The prefix
-is optional and only shown in the window. `--image-shape` and `--color` set
-the frame format (default 480x640 mono).
+for trying out the viewer or its settings. It connects automatically. The
+prefix is optional and only shown in the window. `--image-shape` and
+`--color` set the frame format (default 480x640 mono). With
+`--camera-controls`, the camera controls drive the simulated camera: the
+exposure time sets the frame period, and Single and Multiple image modes stop
+after 1 or **Images** frames.
 
 ```bash
 ntnda-qt-viewer --sim gradient
 ntnda-qt-viewer --sim rings --image-shape 1024 1024 --color
+ntnda-qt-viewer --sim spot --camera-controls
 ```
 
 ## The window
@@ -71,17 +77,20 @@ ntnda-qt-viewer --sim rings --image-shape 1024 1024 --color
 ![Annotated main window](images/main_window.png)
 
 1. **Connection indicator**: green while frames are arriving, red when
-   stopped or disconnected.
-2. **Prefix** (or **PV** in raw waveform mode): editable while stopped.
+   disconnected.
+2. **Prefix** (or **PV** in raw waveform mode): editable while disconnected.
 3. **Settings** menu; see [Settings menu](#settings-menu).
-4. **Start / Stop**: subscribe to or unsubscribe from the image PV. The
-   prefix, PVA suffix and ROI management are locked while running.
+4. **Connect / Disconnect**: subscribe to or unsubscribe from the image PV.
+   The prefix, PVA suffix and ROI management are locked while connected.
+   These control the image stream only; camera acquisition is started and
+   stopped from the [camera controls](#camera-controls).
 5. **Image view** with the crosshair (profile) lines and ROI overlays.
 6. **Vertical profile**: pixel values along the vertical crosshair line.
 7. **Horizontal profile**: pixel values along the horizontal crosshair line.
 8. **ROI controls**: a **Set** button and **Enable** checkbox per ROI.
-9. **Status bar**: framerate, image shape and dtype, and the pixel position
-   and value under the cursor.
+9. **Status bar**: the camera's acquire state and image count (once known),
+   framerate, image shape and dtype, and the pixel position and value under
+   the cursor.
 
 For color images the profiles show the mean of the R, G and B channels.
 
@@ -117,6 +126,35 @@ Each ROI maps to an areaDetector ROI plugin at `<prefix><roi-suffix>`.
 IOC must answer for the new suffix) or remove them. At least one ROI must
 remain.
 
+## Camera controls
+
+**Settings → Show Camera Controls** (or `--camera-controls`) adds a bar
+under the top row for the areaDetector cam plugin at
+`<prefix><cam-suffix>` (default `cam1:`):
+
+| Control | Setpoint PV | Readback PV |
+| --- | --- | --- |
+| Exposure (s) | `AcquireTime` | `AcquireTime_RBV` |
+| Mode | `ImageMode` | `ImageMode_RBV` |
+| Trigger | `TriggerMode` | `TriggerMode_RBV` |
+| Images | `NumImages` | `NumImages_RBV` |
+| Acquire / Stop | `Acquire` | `Acquire_RBV` |
+
+Each input shows its readback whenever you aren't editing it, and hovering
+over it shows the readback too; inputs are blank (—) until a readback
+arrives. Type a value and press Enter (or move focus away) to write it. If
+the readback doesn't change within a second, for example because the IOC
+rejected the value, the input goes back to showing the readback. The mode
+and trigger lists come from the IOC. **Acquire** starts acquisition and
+becomes **Stop** while the camera is acquiring. The start of the status bar
+shows the acquire state and the number of images acquired so far
+(`NumImagesCounter_RBV`), for example `Acquiring | 37 images | 20.0 FPS | ...`.
+
+The cam PVs are read over PVAccess, so the IOC needs QSRV, and only while the
+viewer is connected and the bar is shown; otherwise the controls are
+disabled. The bar fits on one line down to a window about 620 px wide and
+wraps onto more lines below that.
+
 ## Settings menu
 
 ![Settings menu](images/settings_menu.png)
@@ -130,6 +168,7 @@ remain.
 | Show Profile Lines | Shows or hides the crosshair lines. |
 | Show ROI Labels | Shows or hides ROI name labels. |
 | Show ROI Controls | Shows or hides the ROI controls bar. |
+| Show Camera Controls | Shows or hides the [camera controls](#camera-controls) bar. |
 | Preserve Aspect Ratio | Keeps the image's true aspect ratio on resize, filling leftover space with the background color. |
 | Vertical Profile Position | Left or Right of the image. |
 | Horizontal Profile Position | Top or Bottom of the image. |

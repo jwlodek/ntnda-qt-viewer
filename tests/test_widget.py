@@ -594,24 +594,26 @@ def test_widget_initial_scaling_invalid(
 
 
 @pytest.mark.usefixtures("mock_pg")
-def test_widget_start_stop(mocker: MockerFixture, qapp: QCoreApplication) -> None:
+def test_widget_connect_disconnect(
+    mocker: MockerFixture, qapp: QCoreApplication
+) -> None:
     from ntnda_qt_viewer._widget import NTNDAViewerWidget
 
     provider = mocker.MagicMock()
     mocker.patch("ntnda_qt_viewer._widget.NTNDAProvider", return_value=provider)
 
     widget = NTNDAViewerWidget("DEV:")
-    widget.start()
+    widget.connect_stream()
     provider.start.assert_called_once()
     assert provider.channel_name == "DEV:Pva1:Image"
-    assert not widget._start_btn.isEnabled()
-    assert widget._stop_btn.isEnabled()
+    assert not widget._connect_btn.isEnabled()
+    assert widget._disconnect_btn.isEnabled()
     assert widget._display_timer.isActive()
 
-    widget.stop()
+    widget.disconnect_stream()
     provider.stop.assert_called_once()
-    assert widget._start_btn.isEnabled()
-    assert not widget._stop_btn.isEnabled()
+    assert widget._connect_btn.isEnabled()
+    assert not widget._disconnect_btn.isEnabled()
     assert not widget._display_timer.isActive()
 
 
@@ -629,7 +631,7 @@ def test_widget_push_frame(mocker: MockerFixture, qapp: QCoreApplication) -> Non
     widget.push_frame(image)
     assert widget._pending_image is None
 
-    widget.start()
+    widget.connect_stream()
     widget.push_frame(image)
     image[0, 0] = 99
 
@@ -649,7 +651,7 @@ def test_widget_push_frame(mocker: MockerFixture, qapp: QCoreApplication) -> Non
     with pytest.raises(ValueError):
         widget.push_frame(np.zeros(5))
 
-    widget.stop()
+    widget.disconnect_stream()
     provider.stop.assert_not_called()
     widget._pending_image = None
     widget.push_frame(image)
@@ -783,7 +785,7 @@ def test_widget_click_overlay_detection(
 
 
 @pytest.mark.usefixtures("mock_pg")
-def test_widget_start_requires_prefix(
+def test_widget_connect_requires_prefix(
     mocker: MockerFixture, qapp: QCoreApplication
 ) -> None:
     from ntnda_qt_viewer._widget import NTNDAViewerWidget
@@ -793,7 +795,7 @@ def test_widget_start_requires_prefix(
 
     widget = NTNDAViewerWidget("DEV:")
     widget._prefix_edit.setText("  ")
-    widget.start()
+    widget.connect_stream()
     provider.start.assert_not_called()
 
 

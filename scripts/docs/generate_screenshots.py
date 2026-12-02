@@ -123,14 +123,14 @@ def save(pixmap: QPixmap, name: str) -> None:
 
 def main_window_screenshot() -> None:
     viewer = build_viewer()
-    start_stop = widget_rect(viewer, viewer._start_btn).united(
-        widget_rect(viewer, viewer._stop_btn)
+    connect_buttons = widget_rect(viewer, viewer._connect_btn).united(
+        widget_rect(viewer, viewer._disconnect_btn)
     )
     marks = [
         (1, widget_rect(viewer, viewer._indicator), False),
         (2, widget_rect(viewer, viewer._prefix_edit), False),
         (3, widget_rect(viewer, viewer._settings_btn), False),
-        (4, start_stop, False),
+        (4, connect_buttons, False),
         (5, plot_rect(viewer, viewer._image_plot), False),
         (6, plot_rect(viewer, viewer._v_profile_plot), True),
         (7, plot_rect(viewer, viewer._h_profile_plot), False),

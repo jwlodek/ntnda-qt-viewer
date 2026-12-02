@@ -17,12 +17,13 @@ app = QApplication(sys.argv)
 viewer = NTNDAViewerWidget("DEV:XSPD1:", pva_suffix="Pva1:")
 viewer.resize(1000, 800)
 viewer.show()
-viewer.start()
+viewer.connect_stream()
 sys.exit(app.exec())
 ```
 
-`viewer.start()` and `viewer.stop()` do the same as the **Start** and
-**Stop** buttons, so your application can control streaming directly.
+`viewer.connect_stream()` and `viewer.disconnect_stream()` do the same as the
+**Connect** and **Disconnect** buttons, so your application can control
+streaming directly.
 
 ## In a layout next to other widgets
 
@@ -91,12 +92,56 @@ function as `push_frame`. The viewer calls it once with its frame callback,
 `viewer.push_frame`, which accepts a `(rows, cols)` or `(rows, cols, 3)`
 numpy array, copies it, and is safe to call from any thread. In this mode the
 viewer never talks to CA/PVA and ROIs are kept in memory. Frames are only
-shown while the viewer is started.
+shown while the viewer is connected.
 
 ```python
 viewer = NTNDAViewerWidget("", push_frame=camera.subscribe)
-viewer.start()
+viewer.connect_stream()
 ```
+
+## Driving the camera controls
+
+With `show_camera_controls=True` the viewer shows the
+[camera controls](usage.md#camera-controls), which by default follow the
+areaDetector cam PVs at `<prefix><cam_suffix>`. To drive a camera that isn't
+an areaDetector IOC, pass `CameraCallbacks`. The viewer then never touches
+the cam PVs. It calls your callbacks on the Qt main thread when the user
+changes a control, and shows whatever you report with
+`viewer.set_camera_readbacks(...)`, which is safe to call from any thread.
+This is independent of `push_frame`; the two can be used together or
+separately.
+
+```python
+from ntnda_qt_viewer import CameraCallbacks, NTNDAViewerWidget
+
+viewer = NTNDAViewerWidget(
+    "",
+    push_frame=camera.subscribe,
+    show_camera_controls=True,
+    camera_callbacks=CameraCallbacks(
+        set_exposure_time=camera.set_exposure,
+        set_image_mode=camera.set_mode,
+        set_num_images=camera.set_count,
+        set_acquire=camera.set_acquiring,
+        image_modes=("Single", "Multiple", "Continuous"),
+        # set_trigger_mode left out: the Trigger selector is disabled.
+    ),
+)
+camera.on_state_change(
+    lambda state: viewer.set_camera_readbacks(
+        exposure_time=state.exposure,
+        image_mode=state.mode,
+        num_images=state.count,
+        num_images_counter=state.frames_taken,
+        acquiring=state.busy,
+    )
+)
+```
+
+A control without a callback is disabled. Readbacks you don't pass keep their
+current value. `acquiring` and `num_images_counter` are shown at the start of
+the status bar. Report `num_images_counter=0` when an acquisition starts, as
+areaDetector drivers do.
 
 ## Reacting to clicks on the image
 
@@ -138,12 +183,13 @@ changes a single color. Users can also edit them from **Settings → Colors...**
 
 ## Things to know when embedding
 
-- **Start and stop from code.** `start()` subscribes using the prefix in the
-  prefix field and does nothing if it is empty; `stop()` is safe to call
-  when not running.
-- **Shut down cleanly.** Closing the viewer stops its PV monitor and closes
-  its ROI PV context. Qt only sends `closeEvent` to top-level windows, so
-  call `viewer.close()` from your own window's `closeEvent` as above.
+- **Connect and disconnect from code.** `connect_stream()` subscribes using
+  the prefix in the prefix field and does nothing if it is empty;
+  `disconnect_stream()` is safe to call when not connected.
+- **Shut down cleanly.** Closing the viewer stops its image and camera PV
+  monitors and closes its ROI PV context. Qt only sends `closeEvent` to
+  top-level windows, so call `viewer.close()` from your own window's
+  `closeEvent` as above.
 - **Sizing.** `auto_resize_on_first_image` is off by default, which suits
   embedding: the viewer fills whatever space the layout gives it. Turn it on
   only for stand-alone windows.
@@ -187,6 +233,9 @@ changes a single color. Users can also edit them from **Settings → Colors...**
 | `auto_scale_percentiles` | `(0.1, 99.9)` | Clip percentiles for percentile scaling. |
 | `auto_scale_n_sigma` | `3.0` | N for sigma scaling. |
 | `push_frame` | `None` | Hook registration function; enables callback mode (no PVs). |
+| `show_camera_controls` | `False` | Show the camera controls bar. |
+| `cam_suffix` | `"cam1:"` | areaDetector cam plugin suffix for the camera controls. |
+| `camera_callbacks` | `None` | `CameraCallbacks` that drive the camera controls instead of cam PVs. |
 
 Arguments after `parent` are keyword-only. See the
 [API reference](api/ntnda_qt_viewer.md#ntndaviewerwidget) for full descriptions.

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
 API_DIR = DOCS / "api"
 # The public classes live in these private modules, so whitelist them.
-API_MODULES = ("_widget.py", "_p4p.py")
+API_MODULES = ("_widget.py", "_p4p.py", "_camera.py")
 _ANCHOR = re.compile(r"\]\(#([^)]+)\)")
 
 

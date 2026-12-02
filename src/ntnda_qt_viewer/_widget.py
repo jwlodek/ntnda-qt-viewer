@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields, replace
 from typing import SupportsInt, cast
 
@@ -14,7 +14,7 @@ import pyqtgraph as pg
 from p4p.client.thread import Context
 from pyqtgraph.GraphicsScene import GraphicsScene
 from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent, MouseDragEvent
-from qtpy.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from qtpy.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from qtpy.QtGui import QAction, QActionGroup, QCloseEvent, QColor, QPen
 from qtpy.QtWidgets import (
     QCheckBox,
@@ -29,8 +29,6 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QLayout,
-    QLayoutItem,
     QLineEdit,
     QMenu,
     QMessageBox,
@@ -41,6 +39,23 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from ._camera import (
+    ACQUIRING,
+    DEFAULT_CAM_SUFFIX,
+    DEFAULT_IMAGE_MODES,
+    DEFAULT_TRIGGER_MODES,
+    EXPOSURE_TIME,
+    IMAGE_MODE,
+    NUM_IMAGES,
+    NUM_IMAGES_COUNTER,
+    READBACK_KEYS,
+    SETPOINT_KEYS,
+    TRIGGER_MODE,
+    CameraCallbacks,
+    _CameraControlsBar,
+    _CameraPVs,
+)
+from ._layouts import _FlowLayout
 from ._p4p import NTNDAProvider
 
 __all__ = ["NTNDAViewerWidget", "ViewerColors"]
@@ -244,129 +259,6 @@ class _RotatedTickAxisItem(pg.AxisItem):
             p.restore()
 
 
-class _FlowLayout(QLayout):
-    """A simple wrapping flow layout for compact control groups."""
-
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        margin: int = 0,
-        hspacing: int = 6,
-        vspacing: int = 4,
-    ) -> None:
-        super().__init__(parent)
-        self._items: list[QLayoutItem] = []
-        self._margin = margin
-        self._hspacing = hspacing
-        self._vspacing = vspacing
-        self.setContentsMargins(margin, margin, margin, margin)
-
-    def margin(self) -> int:
-        return self._margin
-
-    def horizontalSpacing(self) -> int:
-        return self._hspacing
-
-    def verticalSpacing(self) -> int:
-        return self._vspacing
-
-    def addWidget(self, widget: QWidget) -> None:
-        # Keep QWidget behavior for runtime and support mocks in tests.
-        if isinstance(widget, QWidget):
-            super().addWidget(widget)
-            return
-
-        class _MockItem:
-            def __init__(self, obj: object) -> None:
-                self._obj = obj
-
-            def sizeHint(self) -> QSize:
-                hint: object = getattr(self._obj, "sizeHint", None)
-                if callable(hint):
-                    return cast(QSize, hint())
-                return QSize(100, 24)
-
-            def minimumSize(self) -> QSize:
-                minimum: object = getattr(self._obj, "minimumSize", None)
-                if callable(minimum):
-                    return cast(QSize, minimum())
-                return self.sizeHint()
-
-            def setGeometry(self, rect: QRect) -> None:
-                setter: object = getattr(self._obj, "setGeometry", None)
-                if callable(setter):
-                    setter(rect)
-
-        self._items.append(cast(QLayoutItem, _MockItem(widget)))
-
-    def addItem(self, item: QLayoutItem) -> None:
-        self._items.append(item)
-
-    def count(self) -> int:
-        return len(self._items)
-
-    def itemAt(self, index: int) -> QLayoutItem | None:
-        if 0 <= index < len(self._items):
-            return self._items[index]
-        return None
-
-    # Qt expects nullptr when out of range, but PySide6's stub omits Optional.
-    def takeAt(self, index: int) -> QLayoutItem | None:  # type: ignore
-        if 0 <= index < len(self._items):
-            return self._items.pop(index)
-        return None
-
-    def expandingDirections(self) -> Qt.Orientation:
-        return Qt.Orientation(0)
-
-    def hasHeightForWidth(self) -> bool:
-        return True
-
-    def heightForWidth(self, width: int) -> int:
-        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
-
-    def setGeometry(self, rect: QRect) -> None:
-        super().setGeometry(rect)
-        self._do_layout(rect, test_only=False)
-
-    def sizeHint(self) -> QSize:
-        return self.minimumSize()
-
-    def minimumSize(self) -> QSize:
-        size = QSize()
-        for item in self._items:
-            size = size.expandedTo(item.minimumSize())
-        margins = self.contentsMargins()
-        size += QSize(
-            margins.left() + margins.right(), margins.top() + margins.bottom()
-        )
-        return size
-
-    def _do_layout(self, rect: QRect, test_only: bool) -> int:
-        margins = self.contentsMargins()
-        effective = rect.adjusted(
-            margins.left(), margins.top(), -margins.right(), -margins.bottom()
-        )
-        x = effective.x()
-        y = effective.y()
-        line_height = 0
-
-        for item in self._items:
-            hint = item.sizeHint()
-            next_x = x + hint.width() + self._hspacing
-            if next_x - self._hspacing > effective.right() and line_height > 0:
-                x = effective.x()
-                y += line_height + self._vspacing
-                next_x = x + hint.width() + self._hspacing
-                line_height = 0
-            if not test_only:
-                item.setGeometry(QRect(QPoint(x, y), hint))
-            x = next_x
-            line_height = max(line_height, hint.height())
-
-        return y + line_height - rect.y() + margins.bottom()
-
-
 class _StatusIndicator(QLabel):
     """A small coloured circle that indicates connection status."""
 
@@ -462,6 +354,22 @@ class NTNDAViewerWidget(QWidget):
         ``camera.subscribe``. When given (callback mode) the viewer never
         talks to CA/PVA: frames come only from the hook and ROIs are kept in
         memory. Default ``None`` reads frames and ROIs from PVs.
+    show_camera_controls : bool, optional
+        Show the camera controls bar (exposure time, image mode, trigger
+        mode, number of images and an Acquire/Stop toggle) under the top
+        row; the acquire state and images acquired appear in the status
+        bar. Default ``False``.
+    cam_suffix : str, optional
+        areaDetector cam plugin suffix. Unless ``camera_callbacks`` is given,
+        the camera controls write and monitor the PVs
+        ``<prefix><cam_suffix>{AcquireTime,ImageMode,TriggerMode,NumImages,Acquire}``
+        and their ``_RBV`` readbacks, plus ``NumImagesCounter_RBV``, over
+        PVAccess while connected. Default ``"cam1:"``.
+    camera_callbacks : CameraCallbacks or None, optional
+        Setpoint callbacks for the camera controls, independent of
+        ``push_frame``. When given the camera controls never talk to PVs;
+        report readbacks with :meth:`set_camera_readbacks`. Default ``None``
+        uses the cam PVs.
 
     Raises
     ------
@@ -472,10 +380,13 @@ class NTNDAViewerWidget(QWidget):
     -----
     Frames can also be fed in-process, without CA or PVA, by registering
     :meth:`push_frame` as a callback with any data producer. Pushed frames
-    are only shown while the viewer is started.
+    are only shown while the viewer is connected. Likewise, the camera
+    controls can drive any camera through ``camera_callbacks`` and
+    :meth:`set_camera_readbacks`.
     """
 
     _pushed_frame = Signal(object)
+    _camera_readbacks = Signal(object)
 
     def __init__(
         self,
@@ -505,6 +416,9 @@ class NTNDAViewerWidget(QWidget):
         auto_scale_percentiles: tuple[float, float] = _AUTO_SCALE_PERCENTILES,
         auto_scale_n_sigma: float = _AUTO_SCALE_N_SIGMA,
         push_frame: Callable[[Callable[[np.ndarray], None]], object] | None = None,
+        show_camera_controls: bool = False,
+        cam_suffix: str = DEFAULT_CAM_SUFFIX,
+        camera_callbacks: CameraCallbacks | None = None,
     ) -> None:
         if colormap is not None and colormap not in _COLORMAPS:
             raise ValueError(f"colormap must be one of {_COLORMAPS}, got {colormap!r}")
@@ -629,6 +543,13 @@ class NTNDAViewerWidget(QWidget):
         self._hover_y: int = -1
         self._roi_set_mode_active = self._set_roi_mode
         self._click_hooks: list[Callable[[int, int], object]] = []
+        self._show_camera_controls = show_camera_controls
+        self._cam_suffix = cam_suffix
+        self._camera_callbacks = camera_callbacks
+        self._camera_pvs = _CameraPVs(self) if camera_callbacks is None else None
+        # Last reported acquire state and image counter; None until reported.
+        self._camera_acquiring: bool | None = None
+        self._camera_image_count: int | None = None
 
         self._init_ui()
         self._connect_signals()
@@ -680,12 +601,22 @@ class NTNDAViewerWidget(QWidget):
         controls.addWidget(self._settings_btn)
         self._build_settings_menu()
 
-        self._start_btn = QPushButton("Start")
-        self._stop_btn = QPushButton("Stop")
-        self._stop_btn.setEnabled(False)
-        controls.addWidget(self._start_btn)
-        controls.addWidget(self._stop_btn)
+        self._connect_btn = QPushButton("Connect")
+        self._disconnect_btn = QPushButton("Disconnect")
+        self._disconnect_btn.setEnabled(False)
+        controls.addWidget(self._connect_btn)
+        controls.addWidget(self._disconnect_btn)
         root.addLayout(controls)
+
+        # --- camera controls bar ---
+        choices = (
+            self._camera_callbacks.choices()
+            if self._camera_callbacks is not None
+            else {IMAGE_MODE: DEFAULT_IMAGE_MODES, TRIGGER_MODE: DEFAULT_TRIGGER_MODES}
+        )
+        self._camera_bar = _CameraControlsBar(choices, self)
+        root.addWidget(self._camera_bar)
+        self._camera_bar.setVisible(self._show_camera_controls)
 
         # --- graphics layout: aligned image + profile plots ---
         self._glw = pg.GraphicsLayoutWidget()
@@ -791,12 +722,18 @@ class NTNDAViewerWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _connect_signals(self) -> None:
-        self._start_btn.clicked.connect(self.start)
-        self._stop_btn.clicked.connect(self.stop)
+        self._connect_btn.clicked.connect(self.connect_stream)
+        self._disconnect_btn.clicked.connect(self.disconnect_stream)
         self._provider.new_frame.connect(self._on_new_frame)
         self._provider.disconnected.connect(self._on_disconnected)
         self._provider.no_image.connect(self._on_no_image)
         self._pushed_frame.connect(self._on_pushed_frame)
+        self._camera_bar.setpoint_requested.connect(self._on_camera_setpoint)
+        self._camera_readbacks.connect(self._on_camera_readbacks)
+        if self._camera_pvs is not None:
+            self._camera_pvs.readbacks_changed.connect(self._on_camera_readbacks)
+            self._camera_pvs.choices_changed.connect(self._camera_bar.set_choices)
+        self._refresh_camera_controls_enabled()
         self._colormap_combo.currentTextChanged.connect(self._on_colormap_changed)
         self._show_profile_lines_check.toggled.connect(self._on_profile_lines_toggled)
 
@@ -840,6 +777,13 @@ class NTNDAViewerWidget(QWidget):
         self._show_roi_controls_action.setChecked(self._show_roi_controls)
         self._show_roi_controls_action.toggled.connect(
             self._on_show_roi_controls_toggled
+        )
+
+        self._show_camera_controls_action = menu.addAction("Show Camera Controls")
+        self._show_camera_controls_action.setCheckable(True)
+        self._show_camera_controls_action.setChecked(self._show_camera_controls)
+        self._show_camera_controls_action.toggled.connect(
+            self.set_camera_controls_visible
         )
 
         self._preserve_aspect_ratio_action = menu.addAction("Preserve Aspect Ratio")
@@ -2022,16 +1966,18 @@ class NTNDAViewerWidget(QWidget):
         self._v_profile_curve.setData(v_profile, np.arange(rows))
 
     # ------------------------------------------------------------------
-    # Start / stop
+    # Connect / disconnect
     # ------------------------------------------------------------------
 
-    def start(self) -> None:
+    def connect_stream(self) -> None:
         """Subscribe to the image PV and start updating the display.
 
         Uses the prefix currently in the prefix field. Does nothing if the
         prefix (or, for NTNDArrays, the PVA suffix) is empty. In callback
         mode (``push_frame`` given) only frames from :meth:`push_frame` are
-        accepted. Equivalent to pressing **Start**.
+        accepted. While connected, visible camera controls follow the cam
+        PVs (unless ``camera_callbacks`` was given). Equivalent to pressing
+        **Connect**.
         """
         if self._use_pv:
             prefix = self._prefix_edit.text().strip()
@@ -2048,32 +1994,34 @@ class NTNDAViewerWidget(QWidget):
         else:
             self._prefix = self._prefix_edit.text().strip()
             status = "Waiting for frames"
-        logger.info("Viewer started: %s", status)
+        logger.info("Viewer connected: %s", status)
         self._running = True
         self._fps_last_time = time.monotonic()
         self._fps_frame_count = 0
         self._fps = 0.0
-        self._start_btn.setEnabled(False)
-        self._stop_btn.setEnabled(True)
+        self._connect_btn.setEnabled(False)
+        self._disconnect_btn.setEnabled(True)
         self._prefix_edit.setEnabled(False)
         self._pva_suffix_action.setEnabled(False)
         self._roi_management_action.setEnabled(False)
         self._display_timer.start()
         self._status_label.setText(status)
+        self._sync_camera_pvs()
 
-    def stop(self) -> None:
+    def disconnect_stream(self) -> None:
         """Unsubscribe from the image PV and stop updating the display.
 
-        Safe to call when not running. Equivalent to pressing **Stop**.
+        Also stops following the cam PVs. Safe to call when not connected.
+        Equivalent to pressing **Disconnect**.
         """
         if self._running:
-            logger.info("Viewer stopped")
+            logger.info("Viewer disconnected")
         self._running = False
         if self._use_pv:
             self._provider.stop()
         self._display_timer.stop()
-        self._start_btn.setEnabled(True)
-        self._stop_btn.setEnabled(False)
+        self._connect_btn.setEnabled(True)
+        self._disconnect_btn.setEnabled(False)
         self._prefix_edit.setEnabled(True)
         self._pva_suffix_action.setEnabled(True)
         self._roi_management_action.setEnabled(True)
@@ -2083,6 +2031,128 @@ class NTNDAViewerWidget(QWidget):
         self._fps_frame_count = 0
         self._update_hover_value()
         self._refresh_status_bar()
+        self._sync_camera_pvs()
+
+    # ------------------------------------------------------------------
+    # Camera controls
+    # ------------------------------------------------------------------
+
+    @property
+    def camera_controls_visible(self) -> bool:
+        """Whether the camera controls bar is shown."""
+        return self._show_camera_controls
+
+    def set_camera_controls_visible(self, visible: bool) -> None:
+        """Show or hide the camera controls bar.
+
+        Equivalent to toggling **Show Camera Controls** in the Settings menu.
+        Hidden controls stop following the cam PVs.
+        """
+        self._show_camera_controls = visible
+        self._camera_bar.setVisible(visible)
+        self._show_camera_controls_action.setChecked(visible)
+        self._sync_camera_pvs()
+
+    def set_camera_readbacks(
+        self,
+        *,
+        exposure_time: float | None = None,
+        image_mode: str | None = None,
+        trigger_mode: str | None = None,
+        num_images: int | None = None,
+        num_images_counter: int | None = None,
+        acquiring: bool | None = None,
+    ) -> None:
+        """Update the camera controls' readbacks from outside.
+
+        Meant for use with ``camera_callbacks``, to report the camera's
+        actual state after a setpoint callback or any other change. Safe to
+        call from any thread. Arguments left as ``None`` keep their current
+        readback.
+
+        Parameters
+        ----------
+        exposure_time : float or None, optional
+            Exposure time in seconds.
+        image_mode : str or None, optional
+            Current image mode, e.g. ``"Continuous"``.
+        trigger_mode : str or None, optional
+            Current trigger mode, e.g. ``"Internal"``.
+        num_images : int or None, optional
+            Number of images per acquisition.
+        num_images_counter : int or None, optional
+            Images acquired so far in the current acquisition, shown in the
+            status bar. Report ``0`` when a new acquisition starts, as
+            areaDetector drivers do.
+        acquiring : bool or None, optional
+            Whether the camera is acquiring; switches the Acquire/Stop toggle.
+        """
+        values = {
+            EXPOSURE_TIME: None if exposure_time is None else float(exposure_time),
+            IMAGE_MODE: None if image_mode is None else str(image_mode),
+            TRIGGER_MODE: None if trigger_mode is None else str(trigger_mode),
+            NUM_IMAGES: None if num_images is None else int(num_images),
+            NUM_IMAGES_COUNTER: (
+                None if num_images_counter is None else int(num_images_counter)
+            ),
+            ACQUIRING: None if acquiring is None else bool(acquiring),
+        }
+        self._camera_readbacks.emit(
+            {key: value for key, value in values.items() if value is not None}
+        )
+
+    def _sync_camera_pvs(self) -> None:
+        """Follow the cam PVs only while connected with the controls shown."""
+        if self._camera_pvs is not None:
+            should_follow = (
+                self._running and self._show_camera_controls and bool(self._prefix)
+            )
+            if should_follow and not self._camera_pvs.active:
+                self._camera_pvs.start(f"{self._prefix}{self._cam_suffix}")
+            elif not should_follow and self._camera_pvs.active:
+                self._camera_pvs.stop()
+                self._on_camera_readbacks(dict.fromkeys(READBACK_KEYS))
+        self._refresh_camera_controls_enabled()
+
+    def _on_camera_readbacks(self, values: Mapping[str, object]) -> None:
+        # The image counter is shown in the status bar, not the camera bar.
+        bar_values = {k: v for k, v in values.items() if k != NUM_IMAGES_COUNTER}
+        if bar_values:
+            self._camera_bar.update_readbacks(bar_values)
+        if ACQUIRING in values or NUM_IMAGES_COUNTER in values:
+            if ACQUIRING in values:
+                acquiring = values[ACQUIRING]
+                self._camera_acquiring = None if acquiring is None else bool(acquiring)
+            if NUM_IMAGES_COUNTER in values:
+                count = values[NUM_IMAGES_COUNTER]
+                self._camera_image_count = None if count is None else int(count)  # type: ignore[call-overload]
+            self._refresh_status_bar()
+
+    def _refresh_camera_controls_enabled(self) -> None:
+        enabled: dict[str, bool]
+        if self._camera_callbacks is not None:
+            callbacks = self._camera_callbacks
+            enabled = {
+                key: callbacks.callback_for(key) is not None for key in SETPOINT_KEYS
+            }
+        else:
+            following = self._camera_pvs is not None and self._camera_pvs.active
+            enabled = dict.fromkeys(SETPOINT_KEYS, following)
+        self._camera_bar.set_controls_enabled(enabled)
+
+    def _on_camera_setpoint(self, key: str, value: object) -> None:
+        logger.info("Camera %s set to %s", key, value)
+        if self._camera_callbacks is None:
+            if self._camera_pvs is not None:
+                self._camera_pvs.put(key, value)
+            return
+        callback = self._camera_callbacks.callback_for(key)
+        if callback is None:
+            return
+        try:
+            callback(value)
+        except Exception:
+            logger.exception("Camera %s callback failed", key)
 
     # ------------------------------------------------------------------
     # Frame / disconnect handling
@@ -2332,15 +2402,26 @@ class NTNDAViewerWidget(QWidget):
         if self._current_image is None:
             return
         img = self._current_image
+        # Camera parts are only shown once a readback reports them.
+        camera_parts = []
+        if self._camera_acquiring is not None:
+            camera_parts.append("Acquiring" if self._camera_acquiring else "Idle")
+        if self._camera_image_count is not None:
+            count = self._camera_image_count
+            camera_parts.append(f"{count} image{'' if count == 1 else 's'}")
+        camera_state = "".join(f"{part} | " for part in camera_parts)
         self._status_label.setText(
-            f"{self._fps:.1f} FPS | {img.shape} {img.dtype}{self._hover_pos}"
+            f"{camera_state}{self._fps:.1f} FPS | {img.shape} {img.dtype}"
+            f"{self._hover_pos}"
         )
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
-        """Stop the image monitor and close the ROI PV context."""
+        """Stop the image and camera monitors and close the ROI PV context."""
         logger.debug("Closing viewer")
         self._display_timer.stop()
         self._provider.stop()
+        if self._camera_pvs is not None:
+            self._camera_pvs.stop()
         if self._roi_context is not None:
             self._roi_context.close()
             self._roi_context = None
