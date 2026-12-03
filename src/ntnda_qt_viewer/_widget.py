@@ -11,7 +11,6 @@ from typing import SupportsInt, cast
 
 import numpy as np
 import pyqtgraph as pg
-from p4p.client.thread import Context
 from pyqtgraph.GraphicsScene import GraphicsScene
 from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent, MouseDragEvent
 from qtpy.QtCore import QPointF, QRectF, Qt, QTimer, Signal
@@ -42,19 +41,18 @@ from qtpy.QtWidgets import (
 from ._camera import (
     ACQUIRING,
     DEFAULT_CAM_SUFFIX,
-    DEFAULT_IMAGE_MODES,
-    DEFAULT_TRIGGER_MODES,
     EXPOSURE_TIME,
     IMAGE_MODE,
     NUM_IMAGES,
     NUM_IMAGES_COUNTER,
-    READBACK_KEYS,
     SETPOINT_KEYS,
     TRIGGER_MODE,
-    CameraCallbacks,
+    CameraControls,
+    CameraPV,
     _CameraControlsBar,
     _CameraPVs,
 )
+from ._epics import _EpicsClient
 from ._layouts import _FlowLayout
 from ._p4p import NTNDAProvider
 
@@ -63,7 +61,7 @@ __all__ = ["NTNDAViewerWidget", "ViewerColors"]
 logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_FPS = 30
-_DEFAULT_PVA_SUFFIX = "Pva1:"
+_DEFAULT_IMAGE_SUFFIX = "Pva1:Image"
 _COLORMAPS = ("Grayscale", "JET")
 _V_PROFILE_POSITIONS = ("left", "right")
 _H_PROFILE_POSITIONS = ("top", "bottom")
@@ -289,9 +287,9 @@ class NTNDAViewerWidget(QWidget):
         Top-level PV prefix, e.g. ``"DEV:XSPD1:"``. With ``raw_waveform=True``
         this is the full array PV name. ROI PVs are always
         ``<prefix><roi suffix>{MinX,MinY,SizeX,SizeY}``.
-    pva_suffix : str, optional
-        PVA plugin suffix; the image PV is ``<prefix><pva_suffix>Image``.
-        Ignored when ``raw_waveform=True``. Default ``"Pva1:"``.
+    image_suffix : str, optional
+        Suffix of the NTNDArray image PV, which is ``<prefix><image_suffix>``.
+        Ignored when ``raw_waveform=True``. Default ``"Pva1:Image"``.
     auto_resize_on_first_image : bool, optional
         Resize the widget to fit the first received frame. Useful for
         stand-alone windows, usually off when embedded. Default ``False``.
@@ -330,8 +328,10 @@ class NTNDAViewerWidget(QWidget):
         The flat array is interleaved RGB. Only valid with
         ``raw_waveform=True``. Default ``False``.
     use_ca : bool, optional
-        Connect over Channel Access instead of PVAccess. Only valid with
-        ``raw_waveform=True``. Default ``False``.
+        Use Channel Access instead of PVAccess for every PV: the image, the
+        ROI PVs and the camera control PVs. Only valid with
+        ``raw_waveform=True``, since NTNDArrays are PVAccess only. Default
+        ``False``.
     num_rois : int, optional
         Number of ROIs. Default ``4``.
     roi_suffix_pattern : str, optional
@@ -360,16 +360,19 @@ class NTNDAViewerWidget(QWidget):
         row; the acquire state and images acquired appear in the status
         bar. Default ``False``.
     cam_suffix : str, optional
-        areaDetector cam plugin suffix. Unless ``camera_callbacks`` is given,
-        the camera controls write and monitor the PVs
-        ``<prefix><cam_suffix>{AcquireTime,ImageMode,TriggerMode,NumImages,Acquire}``
-        and their ``_RBV`` readbacks, plus ``NumImagesCounter_RBV``, over
-        PVAccess while connected. Default ``"cam1:"``.
-    camera_callbacks : CameraCallbacks or None, optional
-        Setpoint callbacks for the camera controls, independent of
-        ``push_frame``. When given the camera controls never talk to PVs;
-        report readbacks with :meth:`set_camera_readbacks`. Default ``None``
-        uses the cam PVs.
+        areaDetector cam plugin suffix used when ``camera_controls`` is
+        ``None``: the controls then use
+        ``CameraControls.for_area_detector(cam_suffix)``, i.e. the
+        ``<prefix><cam_suffix>`` ``AcquireTime``, ``ImageMode``,
+        ``TriggerMode``, ``NumImages`` and ``Acquire`` PVs with their
+        ``_RBV`` readbacks and ``NumImagesCounter_RBV``. Default ``"cam1:"``.
+    camera_controls : CameraControls or None, optional
+        What backs each camera control: setpoint callbacks, PVs or nothing,
+        mixed freely and independent of ``push_frame``. PV names are
+        suffixes appended to the prefix, and are followed while the viewer
+        is connected; callback-backed controls report
+        readbacks with :meth:`set_camera_readbacks`. Default ``None`` uses
+        the areaDetector cam PVs (see ``cam_suffix``).
 
     Raises
     ------
@@ -381,8 +384,8 @@ class NTNDAViewerWidget(QWidget):
     Frames can also be fed in-process, without CA or PVA, by registering
     :meth:`push_frame` as a callback with any data producer. Pushed frames
     are only shown while the viewer is connected. Likewise, the camera
-    controls can drive any camera through ``camera_callbacks`` and
-    :meth:`set_camera_readbacks`.
+    controls can drive any camera through callbacks in ``camera_controls``
+    and :meth:`set_camera_readbacks`.
     """
 
     _pushed_frame = Signal(object)
@@ -391,7 +394,7 @@ class NTNDAViewerWidget(QWidget):
     def __init__(
         self,
         prefix: str,
-        pva_suffix: str = _DEFAULT_PVA_SUFFIX,
+        image_suffix: str = _DEFAULT_IMAGE_SUFFIX,
         auto_resize_on_first_image: bool = False,
         parent: QWidget | None = None,
         *,
@@ -418,7 +421,7 @@ class NTNDAViewerWidget(QWidget):
         push_frame: Callable[[Callable[[np.ndarray], None]], object] | None = None,
         show_camera_controls: bool = False,
         cam_suffix: str = DEFAULT_CAM_SUFFIX,
-        camera_callbacks: CameraCallbacks | None = None,
+        camera_controls: CameraControls | None = None,
     ) -> None:
         if colormap is not None and colormap not in _COLORMAPS:
             raise ValueError(f"colormap must be one of {_COLORMAPS}, got {colormap!r}")
@@ -480,7 +483,7 @@ class NTNDAViewerWidget(QWidget):
         self.setWindowTitle("ntnda-qt-viewer")
 
         self._prefix = prefix
-        self._pva_suffix = pva_suffix
+        self._image_suffix = image_suffix
         # Raw waveform mode: prefix is the full array PV; ROIs remain <prefix><roi>.
         self._raw_waveform = raw_waveform
         self._use_pv = push_frame is None
@@ -498,7 +501,8 @@ class NTNDAViewerWidget(QWidget):
         self._pending_image: np.ndarray | None = None
         self._connected = False
         self._updating_crosshair = False
-        self._roi_context: Context | None = None
+        self._use_ca = use_ca
+        self._roi_client: _EpicsClient | None = None
         self._roi_models: list[_ROIModel] = []
         self._roi_enable_checks: list[QCheckBox] = []
         self._roi_set_buttons: list[QPushButton] = []
@@ -545,8 +549,8 @@ class NTNDAViewerWidget(QWidget):
         self._click_hooks: list[Callable[[int, int], object]] = []
         self._show_camera_controls = show_camera_controls
         self._cam_suffix = cam_suffix
-        self._camera_callbacks = camera_callbacks
-        self._camera_pvs = _CameraPVs(self) if camera_callbacks is None else None
+        self._camera_controls_spec = camera_controls
+        self._camera_pvs = _CameraPVs(self)
         # Last reported acquire state and image counter; None until reported.
         self._camera_acquiring: bool | None = None
         self._camera_image_count: int | None = None
@@ -561,10 +565,10 @@ class NTNDAViewerWidget(QWidget):
         if push_frame is not None:
             push_frame(self.push_frame)
         logger.debug(
-            "Created viewer (prefix=%r, pva_suffix=%r, rois=%s, raw_waveform=%s, "
+            "Created viewer (prefix=%r, image_suffix=%r, rois=%s, raw_waveform=%s, "
             "use_pv=%s)",
             self._prefix,
-            self._pva_suffix,
+            self._image_suffix,
             self._roi_suffixes,
             self._raw_waveform,
             self._use_pv,
@@ -609,12 +613,8 @@ class NTNDAViewerWidget(QWidget):
         root.addLayout(controls)
 
         # --- camera controls bar ---
-        choices = (
-            self._camera_callbacks.choices()
-            if self._camera_callbacks is not None
-            else {IMAGE_MODE: DEFAULT_IMAGE_MODES, TRIGGER_MODE: DEFAULT_TRIGGER_MODES}
-        )
-        self._camera_bar = _CameraControlsBar(choices, self)
+        # PV-backed enums replace these with the IOC's choices once connected.
+        self._camera_bar = _CameraControlsBar(self.camera_controls.choices(), self)
         root.addWidget(self._camera_bar)
         self._camera_bar.setVisible(self._show_camera_controls)
 
@@ -730,9 +730,8 @@ class NTNDAViewerWidget(QWidget):
         self._pushed_frame.connect(self._on_pushed_frame)
         self._camera_bar.setpoint_requested.connect(self._on_camera_setpoint)
         self._camera_readbacks.connect(self._on_camera_readbacks)
-        if self._camera_pvs is not None:
-            self._camera_pvs.readbacks_changed.connect(self._on_camera_readbacks)
-            self._camera_pvs.choices_changed.connect(self._camera_bar.set_choices)
+        self._camera_pvs.readbacks_changed.connect(self._on_camera_readbacks)
+        self._camera_pvs.choices_changed.connect(self._camera_bar.set_choices)
         self._refresh_camera_controls_enabled()
         self._colormap_combo.currentTextChanged.connect(self._on_colormap_changed)
         self._show_profile_lines_check.toggled.connect(self._on_profile_lines_toggled)
@@ -747,10 +746,10 @@ class NTNDAViewerWidget(QWidget):
         scaling_action = menu.addAction("Scaling...")
         scaling_action.triggered.connect(self._open_scaling_dialog)
 
-        self._pva_suffix_action = menu.addAction("")
-        self._pva_suffix_action.triggered.connect(self._open_pva_suffix_dialog)
-        self._refresh_pva_suffix_action_text()
-        self._pva_suffix_action.setVisible(self._use_pv and not self._raw_waveform)
+        self._image_suffix_action = menu.addAction("")
+        self._image_suffix_action.triggered.connect(self._open_image_suffix_dialog)
+        self._refresh_image_suffix_action_text()
+        self._image_suffix_action.setVisible(self._use_pv and not self._raw_waveform)
 
         self._max_framerate_action = menu.addAction("")
         self._max_framerate_action.triggered.connect(self._open_max_framerate_dialog)
@@ -994,28 +993,28 @@ class NTNDAViewerWidget(QWidget):
         layout.setColumnStretchFactor(img_col, 5)
         layout.setColumnStretchFactor(v_col, 1)
 
-    def _refresh_pva_suffix_action_text(self) -> None:
-        self._pva_suffix_action.setText(f"PVA Suffix... ({self._pva_suffix})")
+    def _refresh_image_suffix_action_text(self) -> None:
+        self._image_suffix_action.setText(f"Image Suffix... ({self._image_suffix})")
 
-    def _open_pva_suffix_dialog(self) -> None:
+    def _open_image_suffix_dialog(self) -> None:
         suffix, accepted = QInputDialog.getText(
             self,
-            "PVA Suffix",
-            "PVA suffix used in <prefix><suffix>Image",
-            text=self._pva_suffix,
+            "Image Suffix",
+            "Image PV suffix, used as <prefix><suffix>",
+            text=self._image_suffix,
         )
         if not accepted:
             return
         suffix = suffix.strip()
         if not suffix:
-            QMessageBox.warning(self, "PVA Suffix", "PVA suffix cannot be empty.")
+            QMessageBox.warning(self, "Image Suffix", "Image suffix cannot be empty.")
             return
-        self._pva_suffix = suffix
-        logger.info("PVA suffix set to %r", suffix)
-        self._refresh_pva_suffix_action_text()
+        self._image_suffix = suffix
+        logger.info("Image suffix set to %r", suffix)
+        self._refresh_image_suffix_action_text()
 
-    def _set_pva_suffix_action_enabled(self, enabled: bool) -> None:
-        self._pva_suffix_action.setEnabled(enabled)
+    def _set_image_suffix_action_enabled(self, enabled: bool) -> None:
+        self._image_suffix_action.setEnabled(enabled)
 
     def _on_show_roi_labels_toggled(self, enabled: bool) -> None:
         self._show_roi_labels = enabled
@@ -1118,12 +1117,12 @@ class NTNDAViewerWidget(QWidget):
                 )
                 return
             if self._use_pv:
-                ctxt = self._ensure_roi_context()
+                client = self._ensure_roi_client()
                 fields = ("MinX", "MinY", "SizeX", "SizeY")
                 try:
                     for field in fields:
                         channel = self._roi_field_channel(candidate, field)
-                        ctxt.get(channel)
+                        client.get(channel)
                 except Exception:
                     QMessageBox.warning(
                         dialog,
@@ -1273,9 +1272,7 @@ class NTNDAViewerWidget(QWidget):
     def _build_image_channel(self) -> str:
         if self._raw_waveform:
             return self._prefix
-        if str(self._pva_suffix).endswith("Image"):
-            return f"{self._prefix}{self._pva_suffix}"
-        return f"{self._prefix}{self._pva_suffix}Image"
+        return f"{self._prefix}{self._image_suffix}"
 
     @staticmethod
     def _dtype_min_max(dtype: np.dtype) -> tuple[float, float]:
@@ -1762,11 +1759,15 @@ class NTNDAViewerWidget(QWidget):
 
         rows, cols = self._current_image.shape[:2]
         suffix = self._roi_models[idx].suffix
-        ctxt = self._ensure_roi_context()
+        client = self._ensure_roi_client()
         fields = ("MinX", "MinY", "SizeX", "SizeY")
         try:
             values = [
-                int(cast(SupportsInt, ctxt.get(self._roi_field_channel(suffix, field))))
+                int(
+                    cast(
+                        SupportsInt, client.get(self._roi_field_channel(suffix, field))
+                    )
+                )
                 for field in fields
             ]
         except Exception:
@@ -1832,11 +1833,11 @@ class NTNDAViewerWidget(QWidget):
             self._style_roi(idx, model)
             self._roi_models.append(model)
 
-    def _ensure_roi_context(self) -> Context:
-        if self._roi_context is None:
-            logger.debug("Creating PVA context for ROI PVs")
-            self._roi_context = Context("pva")
-        return self._roi_context
+    def _ensure_roi_client(self) -> _EpicsClient:
+        if self._roi_client is None:
+            self._roi_client = _EpicsClient(self._use_ca)
+            logger.debug("Created %s client for ROI PVs", self._roi_client.protocol)
+        return self._roi_client
 
     def _write_roi(
         self, idx: int, min_x: int, min_y: int, size_x: int, size_y: int
@@ -1846,7 +1847,7 @@ class NTNDAViewerWidget(QWidget):
         if self._current_image is None:
             return
         suffix = self._roi_models[idx].suffix
-        ctxt = self._ensure_roi_context()
+        client = self._ensure_roi_client()
         updates = {
             "MinX": int(min_x),
             "MinY": int(min_y),
@@ -1857,7 +1858,7 @@ class NTNDAViewerWidget(QWidget):
         for field, value in updates.items():
             channel = self._roi_field_channel(suffix, field)
             try:
-                ctxt.put(channel, value, wait=False)
+                client.put(channel, value)
             except Exception:
                 logger.exception("Failed to write %s=%s", channel, value)
 
@@ -1973,20 +1974,20 @@ class NTNDAViewerWidget(QWidget):
         """Subscribe to the image PV and start updating the display.
 
         Uses the prefix currently in the prefix field. Does nothing if the
-        prefix (or, for NTNDArrays, the PVA suffix) is empty. In callback
+        prefix (or, for NTNDArrays, the image suffix) is empty. In callback
         mode (``push_frame`` given) only frames from :meth:`push_frame` are
         accepted. While connected, visible camera controls follow the cam
-        PVs (unless ``camera_callbacks`` was given). Equivalent to pressing
+        PVs they're backed by. Equivalent to pressing
         **Connect**.
         """
         if self._use_pv:
             prefix = self._prefix_edit.text().strip()
-            pva_suffix = self._pva_suffix.strip()
-            if not prefix or (not self._raw_waveform and not pva_suffix):
-                logger.debug("Not starting: prefix or PVA suffix is empty")
+            image_suffix = self._image_suffix.strip()
+            if not prefix or (not self._raw_waveform and not image_suffix):
+                logger.debug("Not starting: prefix or image suffix is empty")
                 return
             self._prefix = prefix
-            self._pva_suffix = pva_suffix
+            self._image_suffix = image_suffix
             channel = self._build_image_channel()
             self._provider.channel_name = channel
             self._provider.start()
@@ -2002,7 +2003,7 @@ class NTNDAViewerWidget(QWidget):
         self._connect_btn.setEnabled(False)
         self._disconnect_btn.setEnabled(True)
         self._prefix_edit.setEnabled(False)
-        self._pva_suffix_action.setEnabled(False)
+        self._image_suffix_action.setEnabled(False)
         self._roi_management_action.setEnabled(False)
         self._display_timer.start()
         self._status_label.setText(status)
@@ -2023,7 +2024,7 @@ class NTNDAViewerWidget(QWidget):
         self._connect_btn.setEnabled(True)
         self._disconnect_btn.setEnabled(False)
         self._prefix_edit.setEnabled(True)
-        self._pva_suffix_action.setEnabled(True)
+        self._image_suffix_action.setEnabled(True)
         self._roi_management_action.setEnabled(True)
         self._connected = False
         self._indicator.set_connected(False)
@@ -2065,7 +2066,7 @@ class NTNDAViewerWidget(QWidget):
     ) -> None:
         """Update the camera controls' readbacks from outside.
 
-        Meant for use with ``camera_callbacks``, to report the camera's
+        Meant for callback-backed ``camera_controls``, to report the camera's
         actual state after a setpoint callback or any other change. Safe to
         call from any thread. Arguments left as ``None`` keep their current
         readback.
@@ -2101,17 +2102,32 @@ class NTNDAViewerWidget(QWidget):
             {key: value for key, value in values.items() if value is not None}
         )
 
+    @property
+    def camera_controls(self) -> CameraControls:
+        """What backs each camera control; PV names are prefix suffixes.
+
+        The ``camera_controls`` given at construction, or the areaDetector
+        cam PVs at ``cam_suffix``.
+        """
+        if self._camera_controls_spec is not None:
+            return self._camera_controls_spec
+        return CameraControls.for_area_detector(self._cam_suffix)
+
     def _sync_camera_pvs(self) -> None:
-        """Follow the cam PVs only while connected with the controls shown."""
-        if self._camera_pvs is not None:
-            should_follow = (
-                self._running and self._show_camera_controls and bool(self._prefix)
-            )
-            if should_follow and not self._camera_pvs.active:
-                self._camera_pvs.start(f"{self._prefix}{self._cam_suffix}")
-            elif not should_follow and self._camera_pvs.active:
-                self._camera_pvs.stop()
-                self._on_camera_readbacks(dict.fromkeys(READBACK_KEYS))
+        """Follow camera PVs only while connected with the controls shown."""
+        # Resolved on each connect, so they follow prefix changes.
+        pvs = {
+            key: pv.with_prefix(self._prefix)
+            for key, pv in self.camera_controls.pvs().items()
+        }
+        should_follow = self._running and self._show_camera_controls and bool(pvs)
+        if should_follow and not self._camera_pvs.active:
+            self._camera_pvs.start(pvs, use_ca=self._use_ca)
+        elif not should_follow and self._camera_pvs.active:
+            followed = self._camera_pvs.pvs
+            self._camera_pvs.stop()
+            # Only PV readbacks go stale; callback ones are reported from outside.
+            self._on_camera_readbacks(dict.fromkeys(followed))
         self._refresh_camera_controls_enabled()
 
     def _on_camera_readbacks(self, values: Mapping[str, object]) -> None:
@@ -2129,30 +2145,26 @@ class NTNDAViewerWidget(QWidget):
             self._refresh_status_bar()
 
     def _refresh_camera_controls_enabled(self) -> None:
-        enabled: dict[str, bool]
-        if self._camera_callbacks is not None:
-            callbacks = self._camera_callbacks
-            enabled = {
-                key: callbacks.callback_for(key) is not None for key in SETPOINT_KEYS
-            }
-        else:
-            following = self._camera_pvs is not None and self._camera_pvs.active
-            enabled = dict.fromkeys(SETPOINT_KEYS, following)
+        controls = self.camera_controls
+        enabled: dict[str, bool] = {}
+        for key in SETPOINT_KEYS:
+            source = controls.source(key)
+            if isinstance(source, CameraPV):
+                enabled[key] = self._camera_pvs.active
+            else:
+                enabled[key] = source is not None
         self._camera_bar.set_controls_enabled(enabled)
 
     def _on_camera_setpoint(self, key: str, value: object) -> None:
         logger.info("Camera %s set to %s", key, value)
-        if self._camera_callbacks is None:
-            if self._camera_pvs is not None:
-                self._camera_pvs.put(key, value)
-            return
-        callback = self._camera_callbacks.callback_for(key)
-        if callback is None:
-            return
-        try:
-            callback(value)
-        except Exception:
-            logger.exception("Camera %s callback failed", key)
+        source = self.camera_controls.source(key)
+        if isinstance(source, CameraPV):
+            self._camera_pvs.put(key, value)
+        elif source is not None:
+            try:
+                source(value)
+            except Exception:
+                logger.exception("Camera %s callback failed", key)
 
     # ------------------------------------------------------------------
     # Frame / disconnect handling
@@ -2420,9 +2432,8 @@ class NTNDAViewerWidget(QWidget):
         logger.debug("Closing viewer")
         self._display_timer.stop()
         self._provider.stop()
-        if self._camera_pvs is not None:
-            self._camera_pvs.stop()
-        if self._roi_context is not None:
-            self._roi_context.close()
-            self._roi_context = None
+        self._camera_pvs.stop()
+        if self._roi_client is not None:
+            self._roi_client.close()
+            self._roi_client = None
         super().closeEvent(event)

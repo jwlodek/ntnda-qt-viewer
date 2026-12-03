@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
-import threading
 import zlib
 from collections.abc import Callable, Iterable, Mapping
 from io import BytesIO
@@ -15,6 +14,8 @@ import numpy as np
 from aioca import CANothing, camonitor
 from p4p.client.thread import Context, Disconnected
 from qtpy.QtCore import QObject, Signal
+
+from ._epics import _get_ca_loop
 
 __all__ = ["NTNDAProvider"]
 
@@ -36,22 +37,6 @@ def _to_int(value: object, default: int) -> int:
         except ValueError:
             return default
     return default
-
-
-_ca_loop: asyncio.AbstractEventLoop | None = None
-_ca_loop_lock = threading.Lock()
-
-
-def _get_ca_loop() -> asyncio.AbstractEventLoop:
-    """Return a shared asyncio loop, running in a daemon thread, for aioca."""
-    global _ca_loop
-    with _ca_loop_lock:
-        if _ca_loop is None:
-            loop = asyncio.new_event_loop()
-            threading.Thread(target=loop.run_forever, name="aioca", daemon=True).start()
-            logger.debug("Started Channel Access event loop thread")
-            _ca_loop = loop
-        return _ca_loop
 
 
 # areaDetector/ADCore maps NDDataType -> pv scalar code stored in codec.parameters

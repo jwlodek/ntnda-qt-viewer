@@ -1,4 +1,4 @@
-"""Basic areaDetector camera controls: exposure, modes, image count, acquire."""
+"""Basic camera controls: exposure, modes, image count, acquire."""
 
 from __future__ import annotations
 
@@ -6,9 +6,7 @@ import functools
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
 
-from p4p.client.thread import Context, Disconnected
 from qtpy.QtCore import QLocale, QObject, Qt, QTimer, Signal
 from qtpy.QtGui import QDoubleValidator, QIntValidator, QValidator
 from qtpy.QtWidgets import (
@@ -20,9 +18,10 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from ._epics import _EpicsClient, _Subscription, enum_choices, is_disconnect
 from ._layouts import _FlowLayout
 
-__all__ = ["CameraCallbacks"]
+__all__ = ["CameraControls", "CameraPV"]
 
 logger = logging.getLogger(__name__)
 
@@ -42,64 +41,102 @@ SETPOINT_KEYS = (EXPOSURE_TIME, IMAGE_MODE, TRIGGER_MODE, NUM_IMAGES, ACQUIRING)
 READBACK_KEYS = (*SETPOINT_KEYS, NUM_IMAGES_COUNTER)
 ENUM_KEYS = (IMAGE_MODE, TRIGGER_MODE)
 
-# areaDetector cam record names: (setpoint, readback).
-_CAM_RECORDS: dict[str, tuple[str | None, str]] = {
-    EXPOSURE_TIME: ("AcquireTime", "AcquireTime_RBV"),
-    IMAGE_MODE: ("ImageMode", "ImageMode_RBV"),
-    TRIGGER_MODE: ("TriggerMode", "TriggerMode_RBV"),
-    NUM_IMAGES: ("NumImages", "NumImages_RBV"),
-    NUM_IMAGES_COUNTER: (None, "NumImagesCounter_RBV"),
-    ACQUIRING: ("Acquire", "Acquire_RBV"),
-}
 _NO_READBACK = "—"
 # How long a committed entry waits for its readback before showing it again.
 _READBACK_TIMEOUT_MS = 1000
 
 
-class _Subscription(Protocol):
-    def close(self) -> None: ...
-
-
 @dataclass(frozen=True)
-class CameraCallbacks:
-    """Setpoint callbacks that drive the camera controls instead of cam PVs.
+class CameraPV:
+    """A setpoint PV and the PV that reads it back.
 
-    Each callback runs on the Qt main thread when the user changes the
-    matching control; a control without a callback is disabled. Report the
-    camera's actual state back with
-    :meth:`NTNDAViewerWidget.set_camera_readbacks`, including
-    ``num_images_counter=0`` when a new acquisition starts.
+    Both names are suffixes appended to the viewer's prefix, like the image
+    and ROI PVs, so changing the prefix moves every PV together.
 
     Parameters
     ----------
-    set_exposure_time : callable or None, optional
-        Called with the requested exposure time in seconds (``float``).
-    set_image_mode : callable or None, optional
-        Called with the requested image mode, one of ``image_modes``.
-    set_trigger_mode : callable or None, optional
-        Called with the requested trigger mode, one of ``trigger_modes``.
-    set_num_images : callable or None, optional
-        Called with the requested number of images (``int``).
-    set_acquire : callable or None, optional
-        Called with ``True`` to start acquiring and ``False`` to stop.
+    setpoint : str
+        Suffix of the PV written when the control changes.
+    readback : str or None, optional
+        Suffix of the PV monitored to show the current value. Defaults to
+        ``setpoint``, for PVs that are written and read back directly.
+    """
+
+    setpoint: str
+    readback: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.readback is None:
+            object.__setattr__(self, "readback", self.setpoint)
+
+    @property
+    def readback_pv(self) -> str:
+        """The readback PV name (``readback``, never ``None``)."""
+        return self.readback or self.setpoint
+
+    def with_prefix(self, prefix: str) -> CameraPV:
+        """The full PV names under ``prefix``."""
+        return CameraPV(f"{prefix}{self.setpoint}", f"{prefix}{self.readback_pv}")
+
+
+# A control's source: a setpoint callback, PVs, or None to disable it.
+CameraSource = Callable[..., object] | CameraPV | None
+
+
+@dataclass(frozen=True)
+class CameraControls:
+    """Where each camera control gets and sends its values.
+
+    Each control can be backed by a setpoint callback or by PVs, mixed
+    freely; a control left as ``None`` is disabled. A PV-backed control
+    writes its setpoint PV and shows its monitored readback PV, over
+    PVAccess or Channel Access as the viewer's ``use_ca`` selects, while the
+    viewer is connected. A callback runs on the Qt main thread when the user
+    changes the control; report the result with
+    :meth:`NTNDAViewerWidget.set_camera_readbacks`. PV names are suffixes
+    appended to the viewer's prefix, and a plain string is shorthand for
+    ``CameraPV(string)``. :meth:`for_area_detector` gives the standard
+    areaDetector cam PVs, which the viewer uses by default.
+
+    Parameters
+    ----------
+    exposure_time : callable, CameraPV, str or None, optional
+        Exposure time in seconds; a callback gets a ``float``.
+    image_mode : callable, CameraPV, str or None, optional
+        Image mode; a callback gets one of ``image_modes``.
+    trigger_mode : callable, CameraPV, str or None, optional
+        Trigger mode; a callback gets one of ``trigger_modes``.
+    num_images : callable, CameraPV, str or None, optional
+        Number of images per acquisition; a callback gets an ``int``.
+    acquire : callable, CameraPV, str or None, optional
+        Acquire/Stop toggle; a callback gets ``True`` to start acquiring and
+        ``False`` to stop. Its readback is the acquire state shown in the
+        status bar.
+    num_images_counter : CameraPV, str or None, optional
+        PV counting the images acquired so far, shown in the status bar.
+        Only its readback is used. With ``None``, report the count with
+        :meth:`NTNDAViewerWidget.set_camera_readbacks` instead, resetting it
+        to 0 when an acquisition starts.
     image_modes : sequence of str, optional
-        Image modes offered in the selector. The areaDetector modes
-        Single, Multiple and Continuous unless given.
+        Options for a callback-backed image mode. PV-backed enums take their
+        options from the IOC. Single, Multiple and Continuous unless given.
     trigger_modes : sequence of str, optional
-        Trigger modes offered in the selector. Internal and External, as in
-        the areaDetector base driver, unless given.
+        Options for a callback-backed trigger mode. Internal and External
+        unless given.
 
     Raises
     ------
     ValueError
-        If ``image_modes`` or ``trigger_modes`` is empty.
+        If ``image_modes`` or ``trigger_modes`` is empty, or
+        ``num_images_counter`` is a callback.
     """
 
-    set_exposure_time: Callable[[float], object] | None = None
-    set_image_mode: Callable[[str], object] | None = None
-    set_trigger_mode: Callable[[str], object] | None = None
-    set_num_images: Callable[[int], object] | None = None
-    set_acquire: Callable[[bool], object] | None = None
+    exposure_time: CameraSource | str = None
+    image_mode: CameraSource | str = None
+    trigger_mode: CameraSource | str = None
+    num_images: CameraSource | str = None
+    acquire: CameraSource | str = None
+    num_images_counter: CameraPV | str | None = None
     image_modes: tuple[str, ...] = DEFAULT_IMAGE_MODES
     trigger_modes: tuple[str, ...] = DEFAULT_TRIGGER_MODES
 
@@ -110,21 +147,71 @@ class CameraCallbacks:
             if not modes:
                 raise ValueError(f"{name} must not be empty")
             object.__setattr__(self, name, modes)
+        for name in _FIELDS.values():
+            source = getattr(self, name)
+            if isinstance(source, str):
+                object.__setattr__(self, name, CameraPV(source))
+        if callable(self.num_images_counter):
+            raise ValueError(
+                "num_images_counter is a readback only; pass a PV, or report it "
+                "with set_camera_readbacks"
+            )
 
-    def callback_for(self, key: str) -> Callable[[object], object] | None:
-        """Return the setpoint callback for a camera control key."""
-        callbacks: dict[str, Callable[..., object] | None] = {
-            EXPOSURE_TIME: self.set_exposure_time,
-            IMAGE_MODE: self.set_image_mode,
-            TRIGGER_MODE: self.set_trigger_mode,
-            NUM_IMAGES: self.set_num_images,
-            ACQUIRING: self.set_acquire,
+    @classmethod
+    def for_area_detector(cls, cam_suffix: str = DEFAULT_CAM_SUFFIX) -> CameraControls:
+        """Controls for the areaDetector cam plugin at ``<prefix><cam_suffix>``.
+
+        Uses ``AcquireTime``, ``ImageMode``, ``TriggerMode``, ``NumImages``
+        and ``Acquire`` with their ``_RBV`` readbacks, and
+        ``NumImagesCounter_RBV``. Combine with :func:`dataclasses.replace`
+        to back some controls by callbacks or other PVs instead.
+
+        Parameters
+        ----------
+        cam_suffix : str, optional
+            Suffix of the cam plugin after the viewer's prefix. Default
+            ``"cam1:"``.
+        """
+
+        def pv(record: str) -> CameraPV:
+            return CameraPV(f"{cam_suffix}{record}", f"{cam_suffix}{record}_RBV")
+
+        return cls(
+            exposure_time=pv("AcquireTime"),
+            image_mode=pv("ImageMode"),
+            trigger_mode=pv("TriggerMode"),
+            num_images=pv("NumImages"),
+            acquire=pv("Acquire"),
+            num_images_counter=CameraPV(f"{cam_suffix}NumImagesCounter_RBV"),
+        )
+
+    def source(self, key: str) -> CameraSource:
+        """The callback, PVs or ``None`` backing a camera control key."""
+        source = getattr(self, _FIELDS[key])
+        return None if isinstance(source, str) else source
+
+    def pvs(self) -> dict[str, CameraPV]:
+        """The PV-backed controls, keyed like the readbacks."""
+        return {
+            key: source
+            for key in _FIELDS
+            if isinstance(source := self.source(key), CameraPV)
         }
-        return callbacks[key]
 
     def choices(self) -> dict[str, tuple[str, ...]]:
         """Options for each enum control, keyed like the readbacks."""
         return {IMAGE_MODE: self.image_modes, TRIGGER_MODE: self.trigger_modes}
+
+
+# Readback/setpoint key -> CameraControls field.
+_FIELDS = {
+    EXPOSURE_TIME: "exposure_time",
+    IMAGE_MODE: "image_mode",
+    TRIGGER_MODE: "trigger_mode",
+    NUM_IMAGES: "num_images",
+    ACQUIRING: "acquire",
+    NUM_IMAGES_COUNTER: "num_images_counter",
+}
 
 
 class _CameraControlsBar(QWidget):
@@ -295,7 +382,7 @@ class _CameraControlsBar(QWidget):
 
 
 class _CameraPVs(QObject):
-    """Monitors areaDetector cam readbacks and writes setpoints over PVAccess."""
+    """Monitors camera readback PVs and writes setpoint PVs."""
 
     # dict of readback key -> value (None when its PV disconnects)
     readbacks_changed = Signal(object)
@@ -304,45 +391,52 @@ class _CameraPVs(QObject):
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._ctxt: Context | None = None
+        self._client: _EpicsClient | None = None
         self._subscriptions: list[_Subscription] = []
-        self._prefix = ""
+        self._pvs: dict[str, CameraPV] = {}
         self._choices: dict[str, tuple[str, ...]] = {}
 
     @property
     def active(self) -> bool:
-        return self._ctxt is not None
+        return self._client is not None
 
-    def start(self, prefix: str) -> None:
-        """Monitor the readbacks of the cam records under ``prefix``."""
+    @property
+    def pvs(self) -> dict[str, CameraPV]:
+        """The PVs being followed, keyed like the readbacks."""
+        return dict(self._pvs)
+
+    def start(self, pvs: Mapping[str, CameraPV], use_ca: bool = False) -> None:
+        """Monitor the readback PVs of ``pvs``."""
         self.stop()
-        self._prefix = prefix
-        self._ctxt = Context("pva")
-        for key, (_setpoint, readback) in _CAM_RECORDS.items():
+        self._pvs = dict(pvs)
+        self._client = _EpicsClient(use_ca)
+        for key, pv in self._pvs.items():
             self._subscriptions.append(
-                self._ctxt.monitor(
-                    f"{prefix}{readback}",
-                    functools.partial(self._on_update, key),
-                    notify_disconnect=True,
+                self._client.monitor(
+                    pv.readback_pv, functools.partial(self._on_update, key)
                 )
             )
-        logger.info("Monitoring camera PVs under %s", prefix)
+        logger.info(
+            "Monitoring camera PVs over %s: %s",
+            self._client.protocol,
+            ", ".join(pv.readback_pv for pv in self._pvs.values()),
+        )
 
     def stop(self) -> None:
-        if self._ctxt is None:
+        if self._client is None:
             return
         for subscription in self._subscriptions:
             subscription.close()
         self._subscriptions.clear()
-        self._ctxt.close()
-        self._ctxt = None
-        logger.debug("Stopped monitoring camera PVs under %s", self._prefix)
+        self._client.close()
+        self._client = None
+        self._pvs = {}
+        logger.debug("Stopped monitoring camera PVs")
 
     def put(self, key: str, value: object) -> None:
-        setpoint = _CAM_RECORDS[key][0]
-        if self._ctxt is None or setpoint is None:
+        pv = self._pvs.get(key)
+        if self._client is None or pv is None or key == NUM_IMAGES_COUNTER:
             return
-        channel = f"{self._prefix}{setpoint}"
         choices = self._choices.get(key, ())
         if value in choices:
             # Write enums by index; p4p can only map strings once it has choices.
@@ -351,14 +445,14 @@ class _CameraPVs(QObject):
             value = int(bool(value))
         try:
             # Don't wait: a put to Acquire completes only when acquisition ends.
-            self._ctxt.put(channel, value, wait=False)
+            self._client.put(pv.setpoint, value)
         except Exception:
-            logger.exception("Failed to write %s=%s", channel, value)
+            logger.exception("Failed to write %s=%s", pv.setpoint, value)
 
     def _on_update(self, key: str, value: object) -> None:
-        """Called from a p4p worker thread on each readback update."""
-        channel = f"{self._prefix}{_CAM_RECORDS[key][1]}"
-        if isinstance(value, Disconnected):
+        """Called from a worker thread on each readback update."""
+        channel = self._pvs[key].readback_pv if key in self._pvs else key
+        if is_disconnect(value):
             logger.warning("Camera PV %s disconnected", channel)
             self.readbacks_changed.emit({key: None})
             return
@@ -374,7 +468,7 @@ class _CameraPVs(QObject):
             elif key == ACQUIRING:
                 readback = bool(int(value))  # type: ignore[call-overload]
             else:
-                choices = _enum_choices(value)
+                choices = enum_choices(value)
                 if choices and choices != self._choices.get(key):
                     self._choices[key] = choices
                     self.choices_changed.emit(key, list(choices))
@@ -384,12 +478,3 @@ class _CameraPVs(QObject):
             logger.exception("Unexpected value from %s: %r", channel, value)
             return
         self.readbacks_changed.emit({key: readback})
-
-
-def _enum_choices(value: object) -> tuple[str, ...]:
-    """Choices of an NTEnum monitor value, or ``()`` if it has none."""
-    raw = getattr(value, "raw", None)
-    try:
-        return tuple(str(c) for c in raw["value.choices"])  # type: ignore[index]
-    except Exception:
-        return ()

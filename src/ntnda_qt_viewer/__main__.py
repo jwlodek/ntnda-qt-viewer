@@ -33,9 +33,10 @@ def main() -> None:
         "(optional and display-only with --sim; defaults to the pattern name)",
     )
     parser.add_argument(
-        "--pva-suffix",
-        default="Pva1:",
-        help="PVA plugin suffix used to form image PV as <prefix><pva-suffix>Image",
+        "--image-suffix",
+        default="Pva1:Image",
+        help="Suffix of the NTNDArray image PV, <prefix><image-suffix> "
+        "(default: %(default)s)",
     )
     parser.add_argument(
         "--num-rois",
@@ -70,7 +71,8 @@ def main() -> None:
     parser.add_argument(
         "--ca",
         action="store_true",
-        help="Connect to the array PV over Channel Access (--raw-waveform only)",
+        help="Use Channel Access for all PVs: the array, ROI and camera PVs "
+        "(--raw-waveform only)",
     )
     parser.add_argument(
         "--scale",
@@ -173,7 +175,7 @@ def main() -> None:
             hook = camera.subscribe
         widget = NTNDAViewerWidget(
             prefix=args.prefix or args.sim or "",
-            pva_suffix=args.pva_suffix,
+            image_suffix=args.image_suffix,
             num_rois=args.num_rois,
             roi_suffix_pattern=args.roi_suffix_pattern,
             auto_resize_on_first_image=True,
@@ -191,7 +193,7 @@ def main() -> None:
             push_frame=hook,
             show_camera_controls=args.camera_controls,
             cam_suffix=args.cam_suffix,
-            camera_callbacks=camera.camera_callbacks() if camera else None,
+            camera_controls=camera.camera_controls() if camera else None,
         )
     except ValueError as exc:
         parser.error(str(exc))

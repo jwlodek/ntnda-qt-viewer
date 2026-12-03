@@ -8,7 +8,7 @@ from collections.abc import Callable
 import numpy as np
 from qtpy.QtCore import QTimer
 
-from ._camera import DEFAULT_IMAGE_MODES, CameraCallbacks
+from ._camera import DEFAULT_IMAGE_MODES, CameraControls
 
 __all__ = ["SIM_PATTERNS", "FrameSimulator", "SimulatedCamera"]
 
@@ -134,14 +134,14 @@ class SimulatedCamera:
         self._readback_callbacks.append(callback)
         callback(**self._readbacks())
 
-    def camera_callbacks(self) -> CameraCallbacks:
-        """Setpoint callbacks for :class:`NTNDAViewerWidget` camera controls."""
-        return CameraCallbacks(
-            set_exposure_time=self.set_exposure_time,
-            set_image_mode=self.set_image_mode,
-            set_trigger_mode=self.set_trigger_mode,
-            set_num_images=self.set_num_images,
-            set_acquire=self.set_acquire,
+    def camera_controls(self) -> CameraControls:
+        """Callback-backed :class:`NTNDAViewerWidget` camera controls."""
+        return CameraControls(
+            exposure_time=self.set_exposure_time,
+            image_mode=self.set_image_mode,
+            trigger_mode=self.set_trigger_mode,
+            num_images=self.set_num_images,
+            acquire=self.set_acquire,
             trigger_modes=self.TRIGGER_MODES,
         )
 

@@ -102,10 +102,10 @@ def test_widget_clear_roi_controls(
 
 
 @pytest.mark.usefixtures("mock_pg")
-def test_widget_ensure_roi_context(
+def test_widget_ensure_roi_client(
     mocker: MockerFixture, qapp: QCoreApplication, mock_context: MagicMock
 ) -> None:
-    """Test getting or creating ROI context."""
+    """Test getting or creating the ROI PV client."""
     from ntnda_qt_viewer._widget import NTNDAViewerWidget
 
     mock_provider = mocker.MagicMock()
@@ -114,13 +114,12 @@ def test_widget_ensure_roi_context(
     widget = NTNDAViewerWidget("DEV:")
 
     # Mock the Context creation
-    mocker.patch("ntnda_qt_viewer._widget.Context", return_value=mock_context)
-    context = widget._ensure_roi_context()
-    assert context is not None
+    mocker.patch("ntnda_qt_viewer._epics.Context", return_value=mock_context)
+    client = widget._ensure_roi_client()
+    assert client is not None
 
-    # Calling again should return same context
-    context2 = widget._ensure_roi_context()
-    assert context2 is context
+    # Calling again should return same client
+    assert widget._ensure_roi_client() is client
 
 
 @pytest.mark.usefixtures("mock_pg")
@@ -208,10 +207,10 @@ def test_widget_normalize_roi_suffix_normalization(
 
 
 @pytest.mark.usefixtures("mock_pg")
-def test_widget_pva_suffix_action_gating(
+def test_widget_image_suffix_action_gating(
     mocker: MockerFixture, qapp: QCoreApplication
 ) -> None:
-    """Test that PVA suffix action is gated during connection."""
+    """Test that Image suffix action is gated during connection."""
     from ntnda_qt_viewer._widget import NTNDAViewerWidget
 
     mock_provider = mocker.MagicMock()
@@ -220,15 +219,15 @@ def test_widget_pva_suffix_action_gating(
     widget = NTNDAViewerWidget("DEV:")
 
     # Initially should be enabled
-    assert widget._pva_suffix_action.isEnabled()
+    assert widget._image_suffix_action.isEnabled()
 
     # Mock starting connection
-    widget._set_pva_suffix_action_enabled(False)
-    assert not widget._pva_suffix_action.isEnabled()
+    widget._set_image_suffix_action_enabled(False)
+    assert not widget._image_suffix_action.isEnabled()
 
     # Re-enable
-    widget._set_pva_suffix_action_enabled(True)
-    assert widget._pva_suffix_action.isEnabled()
+    widget._set_image_suffix_action_enabled(True)
+    assert widget._image_suffix_action.isEnabled()
 
 
 @pytest.mark.usefixtures("mock_pg")
