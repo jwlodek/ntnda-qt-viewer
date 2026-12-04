@@ -110,3 +110,10 @@ defineConstant = { PYQT5 = false, PYSIDE2 = false, PYQT6 = false, PYSIDE6 = true
 
 [tool.importlinter]
 root_package = "ntnda_qt_viewer"
+
+[[tool.importlinter.contracts]]
+name = "Modules only import downwards: CLI, then widgets, then PV and UI helpers"
+type = "layers"
+containers = ["ntnda_qt_viewer"]
+# "|" separates modules in the same layer that must not import each other.
+layers = ["__main__", "_sim | _widget", "_camera | _p4p", "_layouts"]
