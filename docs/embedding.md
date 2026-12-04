@@ -168,8 +168,19 @@ pixel. Clicks on ROIs or crosshair lines, outside the image, or before the
 first frame are ignored. Remove a hook
 with `viewer.remove_click_hook(hook)`.
 
+`viewer.image_shape` gives the `(rows, cols)` of the image being shown, or
+`None` before the first frame, so `0 <= x < cols` and `0 <= y < rows`. Color
+images report their pixel dimensions without the channel axis. Hooks run on
+the Qt main thread, like image updates, so the shape read inside a hook is
+that of the clicked image.
+
 ```python
-viewer.add_click_hook(lambda x, y: print(f"clicked pixel ({x}, {y})"))
+def on_click(x: int, y: int) -> None:
+    rows, cols = viewer.image_shape
+    print(f"clicked pixel ({x}, {y}) of a {cols}x{rows} image")
+
+
+viewer.add_click_hook(on_click)
 ```
 
 ## Custom colors

@@ -291,9 +291,9 @@ def add_click_hook(self, hook: 'Callable[[int, int], object]') -> 'None'
 Call ``hook(x, y)`` whenever the image is left-clicked.
 
 ``x`` and ``y`` are the integer pixel column and row of the click,
-with (0, 0) at the top-left pixel. Clicks outside the image, on ROIs
-or crosshair lines, or before the first frame are ignored. Hooks run
-on the Qt main thread.
+with (0, 0) at the top-left pixel; :attr:`image_shape` gives the
+image size. Clicks outside the image, on ROIs or crosshair lines, or
+before the first frame are ignored. Hooks run on the Qt main thread.
 
 ### remove_click_hook
 ```Python

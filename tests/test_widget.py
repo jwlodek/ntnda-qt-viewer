@@ -761,6 +761,37 @@ def test_widget_click_hook(mocker: MockerFixture, qapp: QCoreApplication) -> Non
     assert hook.call_count == 1
 
 
+@pytest.mark.usefixtures("mock_pg")
+def test_widget_image_shape(mocker: MockerFixture, qapp: QCoreApplication) -> None:
+    from qtpy.QtCore import QPointF
+
+    from ntnda_qt_viewer._widget import NTNDAViewerWidget
+
+    mocker.patch("ntnda_qt_viewer._widget.NTNDAProvider")
+    widget = NTNDAViewerWidget("DEV:")
+    assert widget.image_shape is None
+
+    widget._pending_image = np.zeros((4, 10), dtype=np.uint16)
+    widget._refresh_display()
+    assert widget.image_shape == (4, 10)
+
+    # Color images report pixel dimensions only, matching click coordinates.
+    widget._pending_image = np.zeros((6, 8, 3), dtype=np.uint8)
+    widget._refresh_display()
+    assert widget.image_shape == (6, 8)
+
+    shapes: list[object] = []
+    widget.add_click_hook(lambda x, y: shapes.append(widget.image_shape))
+    event = mocker.MagicMock()
+    event.button.return_value = Qt.MouseButton.LeftButton
+    vb = mocker.patch.object(widget, "_image_vb")
+    vb.sceneBoundingRect.return_value.contains.return_value = True
+    vb.mapSceneToView.return_value = QPointF(7.5, 5.5)
+    mocker.patch.object(widget, "_click_hits_overlay", return_value=False)
+    widget._on_mouse_clicked(event)
+    assert shapes == [(6, 8)]
+
+
 def test_widget_click_overlay_detection(
     mocker: MockerFixture, qapp: QCoreApplication
 ) -> None:

@@ -2335,13 +2335,28 @@ class NTNDAViewerWidget(QWidget):
             logger.warning("%s has no image data yet", channel)
             self._status_label.setText(message)
 
+    @property
+    def image_shape(self) -> tuple[int, int] | None:
+        """``(rows, cols)`` of the image currently shown, or ``None`` before the
+        first frame.
+
+        Color images report their pixel dimensions, without the channel axis.
+        Click hooks get ``0 <= x < cols`` and ``0 <= y < rows``, and run on the
+        Qt main thread, as does every image update, so the shape read inside a
+        hook matches the clicked image.
+        """
+        if self._current_image is None:
+            return None
+        rows, cols = self._current_image.shape[:2]
+        return int(rows), int(cols)
+
     def add_click_hook(self, hook: Callable[[int, int], object]) -> None:
         """Call ``hook(x, y)`` whenever the image is left-clicked.
 
         ``x`` and ``y`` are the integer pixel column and row of the click,
-        with (0, 0) at the top-left pixel. Clicks outside the image, on ROIs
-        or crosshair lines, or before the first frame are ignored. Hooks run
-        on the Qt main thread.
+        with (0, 0) at the top-left pixel; :attr:`image_shape` gives the
+        image size. Clicks outside the image, on ROIs or crosshair lines, or
+        before the first frame are ignored. Hooks run on the Qt main thread.
         """
         self._click_hooks.append(hook)
         logger.debug("Added click hook %r", hook)
