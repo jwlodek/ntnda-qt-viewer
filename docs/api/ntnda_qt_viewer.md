@@ -21,7 +21,7 @@ class CameraControls(object)
 Where each camera control gets and sends its values.
 
 Each control can be backed by a setpoint callback or by PVs, mixed
-freely; a control left as ``None`` is disabled. A PV-backed control
+freely; a control left as ``None`` is hidden. A PV-backed control
 writes its setpoint PV and shows its monitored readback PV, over
 PVAccess or Channel Access as the viewer's ``use_ca`` selects, while the
 viewer is connected. A callback runs on the Qt main thread when the user
@@ -177,8 +177,8 @@ log_scale | bool | True | None | Start with log intensity scaling. Default ``Fal
 auto_scale_method | {"percentile", "sigma", "minmax"} | True | None | How levels are chosen in auto scaling. Default ``"percentile"``.
 auto_scale_percentiles | tuple of float | True | None | Low and high clip percentiles for ``"percentile"``. Default ``(0.1, 99.9)``.
 auto_scale_n_sigma | float | True | None | N for ``"sigma"``: median +/- N robust standard deviations. Default ``3.0``.
-push_frame | callable or None | True | None | Registration function called once with :meth:`push_frame`, e.g. ``camera.subscribe``. When given (callback mode) the viewer never talks to CA/PVA: frames come only from the hook and ROIs are kept in memory. Default ``None`` reads frames and ROIs from PVs.
-show_camera_controls | bool | True | None | Show the camera controls bar (exposure time, image mode, trigger mode, number of images and an Acquire/Stop toggle) under the top row; the acquire state and images acquired appear in the status bar. Default ``False``.
+push_frame | callable or None | True | None | Registration function called once with :meth:`push_frame`, e.g. ``camera.subscribe``. When given (callback mode) the viewer never talks to CA/PVA: frames come only from the hook, ROIs are kept in memory, and the connection indicator shows whether the viewer is connected. Default ``None`` reads frames and ROIs from PVs.
+show_camera_controls | bool | True | None | Show the camera controls bar (exposure time, image mode, trigger mode, number of images and an Acquire/Stop toggle) under the top row; the acquire state and images acquired appear in the status bar. Controls not configured in ``camera_controls`` are hidden. Default ``False``.
 cam_suffix | str | True | None | areaDetector cam plugin suffix used when ``camera_controls`` is ``None``: the controls then use ``CameraControls.for_area_detector(cam_suffix)``, i.e. the ``<prefix><cam_suffix>`` ``AcquireTime``, ``ImageMode``, ``TriggerMode``, ``NumImages`` and ``Acquire`` PVs with their ``_RBV`` readbacks and ``NumImagesCounter_RBV``. Default ``"cam1:"``.
 camera_controls | CameraControls or None | True | None | What backs each camera control: setpoint callbacks, PVs or nothing, mixed freely and independent of ``push_frame``. PV names are suffixes appended to the prefix, and are followed while the viewer is connected; callback-backed controls report readbacks with :meth:`set_camera_readbacks`. Default ``None`` uses the areaDetector cam PVs (see ``cam_suffix``).
 

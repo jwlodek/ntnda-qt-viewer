@@ -352,13 +352,15 @@ class NTNDAViewerWidget(QWidget):
     push_frame : callable or None, optional
         Registration function called once with :meth:`push_frame`, e.g.
         ``camera.subscribe``. When given (callback mode) the viewer never
-        talks to CA/PVA: frames come only from the hook and ROIs are kept in
-        memory. Default ``None`` reads frames and ROIs from PVs.
+        talks to CA/PVA: frames come only from the hook, ROIs are kept in
+        memory, and the connection indicator shows whether the viewer is
+        connected. Default ``None`` reads frames and ROIs from PVs.
     show_camera_controls : bool, optional
         Show the camera controls bar (exposure time, image mode, trigger
         mode, number of images and an Acquire/Stop toggle) under the top
         row; the acquire state and images acquired appear in the status
-        bar. Default ``False``.
+        bar. Controls not configured in ``camera_controls`` are hidden.
+        Default ``False``.
     cam_suffix : str, optional
         areaDetector cam plugin suffix used when ``camera_controls`` is
         ``None``: the controls then use
@@ -732,7 +734,7 @@ class NTNDAViewerWidget(QWidget):
         self._camera_readbacks.connect(self._on_camera_readbacks)
         self._camera_pvs.readbacks_changed.connect(self._on_camera_readbacks)
         self._camera_pvs.choices_changed.connect(self._camera_bar.set_choices)
-        self._refresh_camera_controls_enabled()
+        self._refresh_camera_controls()
         self._colormap_combo.currentTextChanged.connect(self._on_colormap_changed)
         self._show_profile_lines_check.toggled.connect(self._on_profile_lines_toggled)
 
@@ -1995,6 +1997,9 @@ class NTNDAViewerWidget(QWidget):
         else:
             self._prefix = self._prefix_edit.text().strip()
             status = "Waiting for frames"
+            # No PV to watch, so the indicator follows Connect/Disconnect.
+            self._connected = True
+            self._indicator.set_connected(True)
         logger.info("Viewer connected: %s", status)
         self._running = True
         self._fps_last_time = time.monotonic()
@@ -2050,7 +2055,6 @@ class NTNDAViewerWidget(QWidget):
         Hidden controls stop following the cam PVs.
         """
         self._show_camera_controls = visible
-        self._camera_bar.setVisible(visible)
         self._show_camera_controls_action.setChecked(visible)
         self._sync_camera_pvs()
 
@@ -2128,7 +2132,7 @@ class NTNDAViewerWidget(QWidget):
             self._camera_pvs.stop()
             # Only PV readbacks go stale; callback ones are reported from outside.
             self._on_camera_readbacks(dict.fromkeys(followed))
-        self._refresh_camera_controls_enabled()
+        self._refresh_camera_controls()
 
     def _on_camera_readbacks(self, values: Mapping[str, object]) -> None:
         # The image counter is shown in the status bar, not the camera bar.
@@ -2144,16 +2148,20 @@ class NTNDAViewerWidget(QWidget):
                 self._camera_image_count = None if count is None else int(count)  # type: ignore[call-overload]
             self._refresh_status_bar()
 
-    def _refresh_camera_controls_enabled(self) -> None:
+    def _refresh_camera_controls(self) -> None:
+        """Show only configured controls; PV-backed ones work while followed."""
         controls = self.camera_controls
-        enabled: dict[str, bool] = {}
-        for key in SETPOINT_KEYS:
-            source = controls.source(key)
-            if isinstance(source, CameraPV):
-                enabled[key] = self._camera_pvs.active
-            else:
-                enabled[key] = source is not None
+        shown = {key: controls.source(key) is not None for key in SETPOINT_KEYS}
+        enabled = {
+            key: self._camera_pvs.active
+            if isinstance(controls.source(key), CameraPV)
+            else shown[key]
+            for key in SETPOINT_KEYS
+        }
+        self._camera_bar.set_controls_shown(shown)
         self._camera_bar.set_controls_enabled(enabled)
+        # An empty bar would just be a blank row.
+        self._camera_bar.setVisible(self._show_camera_controls and any(shown.values()))
 
     def _on_camera_setpoint(self, key: str, value: object) -> None:
         logger.info("Camera %s set to %s", key, value)
@@ -2207,7 +2215,8 @@ class NTNDAViewerWidget(QWidget):
 
     def _on_new_frame(self, image: np.ndarray) -> None:
         self._pending_image = image
-        if not self._connected:
+        # With PVs, the indicator shows that frames are arriving.
+        if self._use_pv and not self._connected:
             self._connected = True
             self._indicator.set_connected(True)
 

@@ -61,6 +61,9 @@ class _FlowLayout(QLayout):
                 if callable(setter):
                     setter(rect)
 
+            def isEmpty(self) -> bool:  # noqa: N802
+                return False
+
         self._items.append(cast(QLayoutItem, _MockItem(widget)))
 
     def addItem(self, item: QLayoutItem) -> None:
@@ -96,9 +99,13 @@ class _FlowLayout(QLayout):
     def sizeHint(self) -> QSize:
         return self.minimumSize()
 
+    def _visible_items(self) -> list[QLayoutItem]:
+        # Hidden widgets are "empty" items and take no space.
+        return [item for item in self._items if not item.isEmpty()]
+
     def minimumSize(self) -> QSize:
         size = QSize()
-        for item in self._items:
+        for item in self._visible_items():
             size = size.expandedTo(item.minimumSize())
         margins = self.contentsMargins()
         size += QSize(
@@ -115,7 +122,7 @@ class _FlowLayout(QLayout):
         y = effective.y()
         line_height = 0
 
-        for item in self._items:
+        for item in self._visible_items():
             hint = item.sizeHint()
             next_x = x + hint.width() + self._hspacing
             if next_x - self._hspacing > effective.right() and line_height > 0:

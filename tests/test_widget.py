@@ -960,3 +960,28 @@ def test_widget_colors_dialog(
     else:
         assert widget.colors == ViewerColors()
     assert widget._glw.backgroundBrush().color().name() == widget.colors.background
+
+
+@pytest.mark.usefixtures("mock_pg")
+def test_widget_indicator_follows_connection_without_pvs(
+    mocker: MockerFixture, qapp: QCoreApplication
+) -> None:
+    from ntnda_qt_viewer._widget import NTNDAViewerWidget
+
+    mocker.patch("ntnda_qt_viewer._widget.NTNDAProvider")
+    green = "#22c55e"
+
+    # Callback mode has no PV to watch: the LED shows Connect/Disconnect.
+    widget = NTNDAViewerWidget("", push_frame=lambda callback: None)
+    assert green not in widget._indicator.styleSheet()
+    widget.connect_stream()
+    assert green in widget._indicator.styleSheet()  # before any frame
+    widget.disconnect_stream()
+    assert green not in widget._indicator.styleSheet()
+
+    # PV mode: the LED waits for frames to arrive.
+    pv_widget = NTNDAViewerWidget("DEV:")
+    pv_widget.connect_stream()
+    assert green not in pv_widget._indicator.styleSheet()
+    pv_widget._on_new_frame(np.zeros((2, 2), dtype=np.uint8))
+    assert green in pv_widget._indicator.styleSheet()

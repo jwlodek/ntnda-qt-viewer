@@ -113,7 +113,8 @@ choose what backs each control. Each one can be:
   viewer is connected. Like the image and ROI PVs, the names are suffixes
   appended to the prefix, so changing the prefix moves them too. A plain
   string, or a `CameraPV` without `readback`, uses one PV for both.
-- **`None`** (the default for any control you leave out), which disables it.
+- **`None`** (the default for any control you leave out), which hides it. If
+  no control is configured, the bar is hidden altogether.
 
 Callbacks and PVs can be mixed freely, and are independent of `push_frame`.
 
@@ -131,7 +132,7 @@ viewer = NTNDAViewerWidget(
         num_images="Count",  # BL:CAM:Count for setpoint and readback
         acquire=CameraPV("Start", "Busy"),  # BL:CAM:Start, BL:CAM:Busy
         num_images_counter="Taken",  # readback only
-        # trigger_mode left out: the Trigger selector is disabled.
+        # trigger_mode left out: the Trigger selector is hidden.
     ),
 )
 camera.on_state_change(
