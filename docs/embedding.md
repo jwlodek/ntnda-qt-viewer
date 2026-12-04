@@ -14,7 +14,7 @@ from qtpy.QtWidgets import QApplication
 from ntnda_qt_viewer import NTNDAViewerWidget
 
 app = QApplication(sys.argv)
-viewer = NTNDAViewerWidget("DEV:XSPD1:", pva_suffix="Pva1:")
+viewer = NTNDAViewerWidget("DEV:XSPD1:", image_suffix="Pva1:Image")
 viewer.resize(1000, 800)
 viewer.show()
 viewer.connect_stream()
@@ -103,44 +103,61 @@ viewer.connect_stream()
 
 With `show_camera_controls=True` the viewer shows the
 [camera controls](usage.md#camera-controls), which by default follow the
-areaDetector cam PVs at `<prefix><cam_suffix>`. To drive a camera that isn't
-an areaDetector IOC, pass `CameraCallbacks`. The viewer then never touches
-the cam PVs. It calls your callbacks on the Qt main thread when the user
-changes a control, and shows whatever you report with
-`viewer.set_camera_readbacks(...)`, which is safe to call from any thread.
-This is independent of `push_frame`; the two can be used together or
-separately.
+areaDetector cam PVs at `<prefix><cam_suffix>`. Pass `camera_controls` to
+choose what backs each control. Each one can be:
+
+- **a callback**, called on the Qt main thread with the new value when the
+  user changes the control. Report the camera's state with
+  `viewer.set_camera_readbacks(...)`, which is safe to call from any thread.
+- **a `CameraPV(setpoint, readback)`**, written and monitored while the
+  viewer is connected. Like the image and ROI PVs, the names are suffixes
+  appended to the prefix, so changing the prefix moves them too. A plain
+  string, or a `CameraPV` without `readback`, uses one PV for both.
+- **`None`** (the default for any control you leave out), which disables it.
+
+Callbacks and PVs can be mixed freely, and are independent of `push_frame`.
 
 ```python
-from ntnda_qt_viewer import CameraCallbacks, NTNDAViewerWidget
+from ntnda_qt_viewer import CameraControls, CameraPV, NTNDAViewerWidget
 
 viewer = NTNDAViewerWidget(
-    "",
+    "BL:CAM:",
     push_frame=camera.subscribe,
     show_camera_controls=True,
-    camera_callbacks=CameraCallbacks(
-        set_exposure_time=camera.set_exposure,
-        set_image_mode=camera.set_mode,
-        set_num_images=camera.set_count,
-        set_acquire=camera.set_acquiring,
+    camera_controls=CameraControls(
+        exposure_time=camera.set_exposure,  # callback
+        image_mode=camera.set_mode,
         image_modes=("Single", "Multiple", "Continuous"),
-        # set_trigger_mode left out: the Trigger selector is disabled.
+        num_images="Count",  # BL:CAM:Count for setpoint and readback
+        acquire=CameraPV("Start", "Busy"),  # BL:CAM:Start, BL:CAM:Busy
+        num_images_counter="Taken",  # readback only
+        # trigger_mode left out: the Trigger selector is disabled.
     ),
 )
 camera.on_state_change(
     lambda state: viewer.set_camera_readbacks(
-        exposure_time=state.exposure,
-        image_mode=state.mode,
-        num_images=state.count,
-        num_images_counter=state.frames_taken,
-        acquiring=state.busy,
+        exposure_time=state.exposure, image_mode=state.mode
     )
 )
 ```
 
-A control without a callback is disabled. Readbacks you don't pass keep their
-current value. `acquiring` and `num_images_counter` are shown at the start of
-the status bar. Report `num_images_counter=0` when an acquisition starts, as
+To start from the standard areaDetector PVs and override a few controls, use
+`CameraControls.for_area_detector` with `dataclasses.replace`:
+
+```python
+import dataclasses
+
+controls = dataclasses.replace(
+    CameraControls.for_area_detector("cam1:"),
+    acquire=my_run_control.start_stop,
+)
+```
+
+PVs use PVAccess, or Channel Access with `use_ca=True`. Readbacks you don't
+pass to `set_camera_readbacks` keep their current value, and a PV-backed
+readback is overwritten by its next monitor update. The acquire state and
+`num_images_counter` are shown at the start of the status bar; a callback
+camera should report `num_images_counter=0` when an acquisition starts, as
 areaDetector drivers do.
 
 ## Reacting to clicks on the image
@@ -210,7 +227,7 @@ changes a single color. Users can also edit them from **Settings → Colors...**
 | Argument | Default | Description |
 | --- | --- | --- |
 | `prefix` | required | PV prefix, or the full array PV with `raw_waveform=True`. |
-| `pva_suffix` | `"Pva1:"` | PVA plugin suffix for the image PV. |
+| `image_suffix` | `"Pva1:Image"` | Suffix of the NTNDArray image PV, `<prefix><image_suffix>`. |
 | `auto_resize_on_first_image` | `False` | Resize to fit the first frame. |
 | `parent` | `None` | Qt parent widget. |
 | `colormap` | `None` | `"Grayscale"` or `"JET"`; `None` means Grayscale. |
@@ -224,7 +241,7 @@ changes a single color. Users can also edit them from **Settings → Colors...**
 | `raw_waveform` | `False` | Treat the PV as a flat array. |
 | `image_shape` | `None` | `(rows, cols)` for raw waveforms. |
 | `color` | `False` | Raw waveform is interleaved RGB. |
-| `use_ca` | `False` | Use Channel Access for the raw waveform. |
+| `use_ca` | `False` | Use Channel Access for every PV: the raw waveform, ROIs and camera controls. |
 | `num_rois` | `4` | Number of ROIs. |
 | `roi_suffix_pattern` | `"ROI{}:"` | Format string for ROI suffixes. |
 | `scale_min`, `scale_max` | `None` | Start in manual scaling over this range. |
@@ -234,8 +251,8 @@ changes a single color. Users can also edit them from **Settings → Colors...**
 | `auto_scale_n_sigma` | `3.0` | N for sigma scaling. |
 | `push_frame` | `None` | Hook registration function; enables callback mode (no PVs). |
 | `show_camera_controls` | `False` | Show the camera controls bar. |
-| `cam_suffix` | `"cam1:"` | areaDetector cam plugin suffix for the camera controls. |
-| `camera_callbacks` | `None` | `CameraCallbacks` that drive the camera controls instead of cam PVs. |
+| `cam_suffix` | `"cam1:"` | areaDetector cam plugin suffix used when `camera_controls` is `None`. |
+| `camera_controls` | `None` | `CameraControls` choosing a callback, PVs or nothing for each camera control; `None` uses the areaDetector cam PVs. |
 
 Arguments after `parent` are keyword-only. See the
 [API reference](api/ntnda_qt_viewer.md#ntndaviewerwidget) for full descriptions.

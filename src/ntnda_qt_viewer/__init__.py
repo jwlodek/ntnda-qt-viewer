@@ -7,7 +7,7 @@ Author: Jakub Wlodek
 
 import logging
 
-from ._camera import CameraCallbacks
+from ._camera import CameraControls, CameraPV
 from ._p4p import NTNDAProvider
 from ._version import __version__
 from ._widget import NTNDAViewerWidget, ViewerColors
@@ -18,7 +18,8 @@ logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 __all__ = [
     "__version__",
-    "CameraCallbacks",
+    "CameraControls",
+    "CameraPV",
     "NTNDAViewerWidget",
     "NTNDAProvider",
     "ViewerColors",

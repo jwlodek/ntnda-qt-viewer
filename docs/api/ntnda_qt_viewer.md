@@ -8,51 +8,64 @@ Author: Jakub Wlodek
 ## Classes
 Classe | Description
 --- | ---
-[CameraCallbacks](#CameraCallbacks) | Setpoint callbacks that drive the camera controls instead of cam PVs.
-[NTNDAProvider](#NTNDAProvider) | Subscribes to an image PV and emits frames as numpy arrays.
-[NTNDAViewerWidget](#NTNDAViewerWidget) | Live image viewer for EPICS NTNDArray (or flat waveform) PVs.
-[ViewerColors](#ViewerColors) | Colors of the viewer's plot elements.
+[CameraControls](#cameracontrols) | Where each camera control gets and sends its values.
+[CameraPV](#camerapv) | A setpoint PV and the PV that reads it back.
+[NTNDAProvider](#ntndaprovider) | Subscribes to an image PV and emits frames as numpy arrays.
+[NTNDAViewerWidget](#ntndaviewerwidget) | Live image viewer for EPICS NTNDArray (or flat waveform) PVs.
+[ViewerColors](#viewercolors) | Colors of the viewer's plot elements.
 
-## CameraCallbacks
+## CameraControls
 ```Python
-class CameraCallbacks(object)
+class CameraControls(object)
 ```
-Setpoint callbacks that drive the camera controls instead of cam PVs.
+Where each camera control gets and sends its values.
 
-Each callback runs on the Qt main thread when the user changes the
-matching control; a control without a callback is disabled. Report the
-camera's actual state back with
-:meth:`NTNDAViewerWidget.set_camera_readbacks`, including
-``num_images_counter=0`` when a new acquisition starts.
+Each control can be backed by a setpoint callback or by PVs, mixed
+freely; a control left as ``None`` is disabled. A PV-backed control
+writes its setpoint PV and shows its monitored readback PV, over
+PVAccess or Channel Access as the viewer's ``use_ca`` selects, while the
+viewer is connected. A callback runs on the Qt main thread when the user
+changes the control; report the result with
+:meth:`NTNDAViewerWidget.set_camera_readbacks`. PV names are suffixes
+appended to the viewer's prefix, and a plain string is shorthand for
+``CameraPV(string)``. :meth:`for_area_detector` gives the standard
+areaDetector cam PVs, which the viewer uses by default.
 
 ### Attributes
 Attribute | Type | Optional | Default | Description
 --- | --- | --- | --- | ---
-set_exposure_time | callable or None | True | None | Called with the requested exposure time in seconds (``float``).
-set_image_mode | callable or None | True | None | Called with the requested image mode, one of ``image_modes``.
-set_trigger_mode | callable or None | True | None | Called with the requested trigger mode, one of ``trigger_modes``.
-set_num_images | callable or None | True | None | Called with the requested number of images (``int``).
-set_acquire | callable or None | True | None | Called with ``True`` to start acquiring and ``False`` to stop.
-image_modes | sequence of str | True | None | Image modes offered in the selector. The areaDetector modes Single, Multiple and Continuous unless given.
-trigger_modes | sequence of str | True | None | Trigger modes offered in the selector. Internal and External, as in the areaDetector base driver, unless given.
+exposure_time | callable, CameraPV, str or None | True | None | Exposure time in seconds; a callback gets a ``float``.
+image_mode | callable, CameraPV, str or None | True | None | Image mode; a callback gets one of ``image_modes``.
+trigger_mode | callable, CameraPV, str or None | True | None | Trigger mode; a callback gets one of ``trigger_modes``.
+num_images | callable, CameraPV, str or None | True | None | Number of images per acquisition; a callback gets an ``int``.
+acquire | callable, CameraPV, str or None | True | None | Acquire/Stop toggle; a callback gets ``True`` to start acquiring and ``False`` to stop. Its readback is the acquire state shown in the status bar.
+num_images_counter | CameraPV, str or None | True | None | PV counting the images acquired so far, shown in the status bar. Only its readback is used. With ``None``, report the count with :meth:`NTNDAViewerWidget.set_camera_readbacks` instead, resetting it to 0 when an acquisition starts.
+image_modes | sequence of str | True | None | Options for a callback-backed image mode. PV-backed enums take their options from the IOC. Single, Multiple and Continuous unless given.
+trigger_modes | sequence of str | True | None | Options for a callback-backed trigger mode. Internal and External unless given.
 
 ### Raises
 Error | Description
 --- | ---
-ValueError | If ``image_modes`` or ``trigger_modes`` is empty.
+ValueError | If ``image_modes`` or ``trigger_modes`` is empty, or ``num_images_counter`` is a callback.
 
 ### Methods
 Method | Description
 --- | ---
-[callback_for](#callback_for) | Return the setpoint callback for a camera control key.
+[source](#source) | The callback, PVs or ``None`` backing a camera control key.
+[pvs](#pvs) | The PV-backed controls, keyed like the readbacks.
 [choices](#choices) | Options for each enum control, keyed like the readbacks.
-[__init__](#__init__) | Description for __init__()
 
-### callback_for
+### source
 ```Python
-def callback_for(self, key: 'str') -> 'Callable[[object], object] | None'
+def source(self, key: 'str') -> 'CameraSource'
 ```
-Return the setpoint callback for a camera control key.
+The callback, PVs or ``None`` backing a camera control key.
+
+### pvs
+```Python
+def pvs(self) -> 'dict[str, CameraPV]'
+```
+The PV-backed controls, keyed like the readbacks.
 
 ### choices
 ```Python
@@ -60,11 +73,31 @@ def choices(self) -> 'dict[str, tuple[str, ...]]'
 ```
 Options for each enum control, keyed like the readbacks.
 
-### __init__
+## CameraPV
 ```Python
-def __init__(self, set_exposure_time: 'Callable[[float], object] | None' = None, set_image_mode: 'Callable[[str], object] | None' = None, set_trigger_mode: 'Callable[[str], object] | None' = None, set_num_images: 'Callable[[int], object] | None' = None, set_acquire: 'Callable[[bool], object] | None' = None, image_modes: 'tuple[str, ...]' = ('Single', 'Multiple', 'Continuous'), trigger_modes: 'tuple[str, ...]' = ('Internal', 'External')) -> None
+class CameraPV(object)
 ```
-Description for __init__()
+A setpoint PV and the PV that reads it back.
+
+Both names are suffixes appended to the viewer's prefix, like the image
+and ROI PVs, so changing the prefix moves every PV together.
+
+### Attributes
+Attribute | Type | Optional | Default | Description
+--- | --- | --- | --- | ---
+setpoint | str | False | N/A | Suffix of the PV written when the control changes.
+readback | str or None | True | setpoint | Suffix of the PV monitored to show the current value. Defaults to ``setpoint``, for PVs that are written and read back directly.
+
+### Methods
+Method | Description
+--- | ---
+[with_prefix](#with_prefix) | The full PV names under ``prefix``.
+
+### with_prefix
+```Python
+def with_prefix(self, prefix: 'str') -> 'CameraPV'
+```
+The full PV names under ``prefix``.
 
 ## NTNDAProvider
 ```Python
@@ -92,15 +125,8 @@ ValueError | If ``raw_waveform`` is set without ``image_shape``, or ``use_ca`` i
 ### Methods
 Method | Description
 --- | ---
-[__init__](#__init__) | Description for __init__()
 [start](#start) | Start monitoring the NTNDArray PV.
 [stop](#stop) | Stop monitoring and clean up.
-
-### __init__
-```Python
-def __init__(self, channel_name: 'str' = 'DEV:XSPD1:Pva1:Image', *, raw_waveform: 'bool' = False, image_shape: 'tuple[int, int] | None' = None, color: 'bool' = False, use_ca: 'bool' = False) -> 'None'
-```
-Description for __init__()
 
 ### start
 ```Python
@@ -128,7 +154,7 @@ plugin PVs, and a settings menu for scaling, colormap and layout.
 Attribute | Type | Optional | Default | Description
 --- | --- | --- | --- | ---
 prefix | str | False | N/A | Top-level PV prefix, e.g. ``"DEV:XSPD1:"``. With ``raw_waveform=True`` this is the full array PV name. ROI PVs are always ``<prefix><roi suffix>{MinX,MinY,SizeX,SizeY}``.
-pva_suffix | str | True | None | PVA plugin suffix; the image PV is ``<prefix><pva_suffix>Image``. Ignored when ``raw_waveform=True``. Default ``"Pva1:"``.
+image_suffix | str | True | None | Suffix of the NTNDArray image PV, which is ``<prefix><image_suffix>``. Ignored when ``raw_waveform=True``. Default ``"Pva1:Image"``.
 auto_resize_on_first_image | bool | True | None | Resize the widget to fit the first received frame. Useful for stand-alone windows, usually off when embedded. Default ``False``.
 parent | QWidget or None | True | None | Qt parent widget.
 colormap | {"Grayscale", "JET"} or None | True | None | Initial colormap for mono images. ``None`` means Grayscale. Ignored (with a logged warning if set) for color images.
@@ -142,7 +168,7 @@ use_opengl | bool | True | None | Render the plots with an OpenGL viewport. On s
 raw_waveform | bool | True | None | Treat the PV as a flat array instead of an NTNDArray. Requires ``image_shape``. Default ``False``.
 image_shape | tuple of int or None | True | None | ``(rows, cols)`` used to reshape the flat array. Only valid with ``raw_waveform=True``.
 color | bool | True | None | The flat array is interleaved RGB. Only valid with ``raw_waveform=True``. Default ``False``.
-use_ca | bool | True | None | Connect over Channel Access instead of PVAccess. Only valid with ``raw_waveform=True``. Default ``False``.
+use_ca | bool | True | None | Use Channel Access instead of PVAccess for every PV: the image, the ROI PVs and the camera control PVs. Only valid with ``raw_waveform=True``, since NTNDArrays are PVAccess only. Default ``False``.
 num_rois | int | True | None | Number of ROIs. Default ``4``.
 roi_suffix_pattern | str | True | None | Format string producing ROI suffixes for ``1..num_rois``. Default ``"ROI{}:"``.
 scale_min | float or None | True | None | Start in manual scaling over this range. Must be passed together.
@@ -153,8 +179,8 @@ auto_scale_percentiles | tuple of float | True | None | Low and high clip percen
 auto_scale_n_sigma | float | True | None | N for ``"sigma"``: median +/- N robust standard deviations. Default ``3.0``.
 push_frame | callable or None | True | None | Registration function called once with :meth:`push_frame`, e.g. ``camera.subscribe``. When given (callback mode) the viewer never talks to CA/PVA: frames come only from the hook and ROIs are kept in memory. Default ``None`` reads frames and ROIs from PVs.
 show_camera_controls | bool | True | None | Show the camera controls bar (exposure time, image mode, trigger mode, number of images and an Acquire/Stop toggle) under the top row; the acquire state and images acquired appear in the status bar. Default ``False``.
-cam_suffix | str | True | None | areaDetector cam plugin suffix. Unless ``camera_callbacks`` is given, the camera controls write and monitor the PVs ``<prefix><cam_suffix>{AcquireTime,ImageMode,TriggerMode,NumImages,Acquire}`` and their ``_RBV`` readbacks, plus ``NumImagesCounter_RBV``, over PVAccess while connected. Default ``"cam1:"``.
-camera_callbacks | CameraCallbacks or None | True | None | Setpoint callbacks for the camera controls, independent of ``push_frame``. When given the camera controls never talk to PVs; report readbacks with :meth:`set_camera_readbacks`. Default ``None`` uses the cam PVs.
+cam_suffix | str | True | None | areaDetector cam plugin suffix used when ``camera_controls`` is ``None``: the controls then use ``CameraControls.for_area_detector(cam_suffix)``, i.e. the ``<prefix><cam_suffix>`` ``AcquireTime``, ``ImageMode``, ``TriggerMode``, ``NumImages`` and ``Acquire`` PVs with their ``_RBV`` readbacks and ``NumImagesCounter_RBV``. Default ``"cam1:"``.
+camera_controls | CameraControls or None | True | None | What backs each camera control: setpoint callbacks, PVs or nothing, mixed freely and independent of ``push_frame``. PV names are suffixes appended to the prefix, and are followed while the viewer is connected; callback-backed controls report readbacks with :meth:`set_camera_readbacks`. Default ``None`` uses the areaDetector cam PVs (see ``cam_suffix``).
 
 ### Raises
 Error | Description
@@ -164,7 +190,6 @@ ValueError | If an option is out of range or options are combined invalidly.
 ### Methods
 Method | Description
 --- | ---
-[__init__](#__init__) | Description for __init__()
 [set_colors](#set_colors) | Recolor the background, profile plots, profile lines and ROIs.
 [connect_stream](#connect_stream) | Subscribe to the image PV and start updating the display.
 [disconnect_stream](#disconnect_stream) | Unsubscribe from the image PV and stop updating the display.
@@ -173,13 +198,7 @@ Method | Description
 [push_frame](#push_frame) | Display ``image`` directly, bypassing CA and PVA.
 [add_click_hook](#add_click_hook) | Call ``hook(x, y)`` whenever the image is left-clicked.
 [remove_click_hook](#remove_click_hook) | Remove a hook added with :meth:`add_click_hook`.
-[closeEvent](#closeEvent) | Stop the image and camera monitors and close the ROI PV context.
-
-### __init__
-```Python
-def __init__(self, prefix: 'str', pva_suffix: 'str' = 'Pva1:', auto_resize_on_first_image: 'bool' = False, parent: 'QWidget | None' = None, *, colormap: 'str | None' = None, show_profile_lines: 'bool' = False, show_roi_controls: 'bool' = True, v_profile_position: 'str' = 'left', h_profile_position: 'str' = 'bottom', preserve_aspect_ratio: 'bool' = False, colors: 'ViewerColors | None' = None, use_opengl: 'bool' = False, raw_waveform: 'bool' = False, image_shape: 'tuple[int, int] | None' = None, color: 'bool' = False, use_ca: 'bool' = False, num_rois: 'int' = 4, roi_suffix_pattern: 'str' = 'ROI{}:', scale_min: 'float | None' = None, scale_max: 'float | None' = None, log_scale: 'bool' = False, auto_scale_method: 'str' = 'percentile', auto_scale_percentiles: 'tuple[float, float]' = (0.1, 99.9), auto_scale_n_sigma: 'float' = 3.0, push_frame: 'Callable[[Callable[[np.ndarray], None]], object] | None' = None, show_camera_controls: 'bool' = False, cam_suffix: 'str' = 'cam1:', camera_callbacks: 'CameraCallbacks | None' = None) -> 'None'
-```
-Description for __init__()
+[closeEvent](#closeevent) | Stop the image and camera monitors and close the ROI PV context.
 
 ### set_colors
 ```Python
@@ -199,10 +218,10 @@ def connect_stream(self) -> 'None'
 Subscribe to the image PV and start updating the display.
 
 Uses the prefix currently in the prefix field. Does nothing if the
-prefix (or, for NTNDArrays, the PVA suffix) is empty. In callback
+prefix (or, for NTNDArrays, the image suffix) is empty. In callback
 mode (``push_frame`` given) only frames from :meth:`push_frame` are
 accepted. While connected, visible camera controls follow the cam
-PVs (unless ``camera_callbacks`` was given). Equivalent to pressing
+PVs they're backed by. Equivalent to pressing
 **Connect**.
 
 ### disconnect_stream
@@ -229,7 +248,7 @@ def set_camera_readbacks(self, *, exposure_time: 'float | None' = None, image_mo
 ```
 Update the camera controls' readbacks from outside.
 
-Meant for use with ``camera_callbacks``, to report the camera's
+Meant for callback-backed ``camera_controls``, to report the camera's
 actual state after a setpoint callback or any other change. Safe to
 call from any thread. Arguments left as ``None`` keep their current
 readback.
@@ -315,16 +334,9 @@ ValueError | If a color name is invalid.
 Method | Description
 --- | ---
 [roi_color](#roi_color) | Return the color for the ROI at zero-based index ``idx``.
-[__init__](#__init__) | Description for __init__()
 
 ### roi_color
 ```Python
 def roi_color(self, idx: 'int') -> 'str'
 ```
 Return the color for the ROI at zero-based index ``idx``.
-
-### __init__
-```Python
-def __init__(self, background: 'str' = '#000000', axes: 'str' = '#969696', profile_curves: 'str' = '#00ffff', profile_lines: 'str' = '#ffff00', roi: 'tuple[str, ...]' = ('#00ff66', '#ffcc00', '#00d9ff', '#ff3366')) -> None
-```
-Description for __init__()

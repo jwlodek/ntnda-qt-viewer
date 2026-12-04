@@ -124,7 +124,7 @@ def test_widget_build_image_channel(
 
     widget = NTNDAViewerWidget("DEV:")
     widget._prefix = "DEV:XSPD1:Pva1:"
-    widget._pva_suffix = "Image"
+    widget._image_suffix = "Image"
 
     channel = widget._build_image_channel()
     assert channel == "DEV:XSPD1:Pva1:Image"
@@ -416,7 +416,7 @@ def test_widget_frame_and_rois_use_source_coordinates(
     from ntnda_qt_viewer._widget import NTNDAViewerWidget
 
     mocker.patch("ntnda_qt_viewer._widget.NTNDAProvider")
-    context_cls = mocker.patch("ntnda_qt_viewer._widget.Context")
+    context_cls = mocker.patch("ntnda_qt_viewer._epics.Context")
 
     widget = NTNDAViewerWidget("DEV:")
     image = np.arange(12, dtype=np.uint16).reshape(3, 4)
@@ -606,6 +606,12 @@ def test_widget_connect_disconnect(
     widget.connect_stream()
     provider.start.assert_called_once()
     assert provider.channel_name == "DEV:Pva1:Image"
+    widget.disconnect_stream()
+    # The image suffix is used as given, without appending "Image".
+    widget._image_suffix = "Pva2:Array"
+    widget.connect_stream()
+    assert provider.channel_name == "DEV:Pva2:Array"
+    provider.reset_mock()
     assert not widget._connect_btn.isEnabled()
     assert widget._disconnect_btn.isEnabled()
     assert widget._display_timer.isActive()
@@ -665,7 +671,7 @@ def test_widget_callback_mode_rois_in_memory(
     from ntnda_qt_viewer._widget import NTNDAViewerWidget
 
     mocker.patch("ntnda_qt_viewer._widget.NTNDAProvider")
-    context_cls = mocker.patch("ntnda_qt_viewer._widget.Context")
+    context_cls = mocker.patch("ntnda_qt_viewer._epics.Context")
     mocker.patch.object(NTNDAViewerWidget, "_show_roi_warning")
 
     widget = NTNDAViewerWidget("", push_frame=lambda _hook: None)

@@ -11,7 +11,7 @@ PVs, built on [pyqtgraph](https://pyqtgraph.readthedocs.io/) and
 
 - Live streaming from any NTNDArray PVAccess channel
 - Decoding of compressed NTNDArray payloads using Python codec libraries
-- Streaming of raw waveform PVs with optional reshaping and color handling, both over PVAccess and Channel Access
+- Streaming of raw waveform PVs with optional reshaping and color handling, over PVAccess or Channel Access (`--ca` uses CA for every PV, including ROIs and camera controls)
 - Supports 8–64 bit signed/unsigned integers and 32/64-bit floats
 - Draggable crosshair lines with linked horizontal and vertical pixel profile plots
 - Option to preserve aspect ratio when resizing the window (square pixels)
@@ -20,7 +20,7 @@ PVs, built on [pyqtgraph](https://pyqtgraph.readthedocs.io/) and
 - Set mode initializes ROI from a right-drag rectangle and then auto-exits
 - Live pixel readout (x, y, value) under the cursor
 - Connection status indicator and framerate display
-- Optional camera controls bar (exposure, image and trigger mode, number of images, acquire), following the areaDetector cam PVs or your own callbacks
+- Optional camera controls bar (exposure, image and trigger mode, number of images, acquire), backed by the areaDetector cam PVs, any other PVs, your own callbacks, or a mix
 
 ## Installation
 
@@ -57,11 +57,11 @@ Launch from the command line with a top-level prefix:
 
 ```bash
 ntnda-qt-viewer DEV:XSPD1:
-ntnda-qt-viewer DEV:XSPD1: --pva-suffix Pva1:
+ntnda-qt-viewer DEV:XSPD1: --image-suffix Pva1:Image
 ntnda-qt-viewer DEV:XSPD1: --num-rois 4 --roi-suffix-pattern "ROI{}:"
 ```
 
-Image PV is formed as `<prefix><pva-suffix>Image`.
+Image PV is formed as `<prefix><image-suffix>`.
 
 ROI PVs are written as `<prefix><roi-suffix>{MinX,MinY,SizeX,SizeY}`.
 
@@ -95,7 +95,7 @@ from ntnda_qt_viewer import NTNDAViewerWidget
 
 widget = NTNDAViewerWidget(
     prefix="DEV:XSPD1:",
-    pva_suffix="Pva1:",
+    image_suffix="Pva1:Image",
     num_rois=4,
     roi_suffix_pattern="ROI{}:",
 )

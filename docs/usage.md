@@ -3,26 +3,27 @@
 ## Launching
 
 ```bash
-ntnda-qt-viewer DEV:XSPD1:                       # image PV DEV:XSPD1:Pva1:Image
-ntnda-qt-viewer DEV:XSPD1: --pva-suffix Pva2:    # image PV DEV:XSPD1:Pva2:Image
+ntnda-qt-viewer DEV:XSPD1:                            # image PV DEV:XSPD1:Pva1:Image
+ntnda-qt-viewer DEV:XSPD1: --image-suffix Pva2:Image  # image PV DEV:XSPD1:Pva2:Image
 ```
 
 The prefix is required unless `--sim` is given. The image PV is
-`<prefix><pva-suffix>Image`, and ROI PVs are
-`<prefix><roi-suffix>{MinX,MinY,SizeX,SizeY}`.
+`<prefix><image-suffix>`, and ROI PVs are
+`<prefix><roi-suffix>{MinX,MinY,SizeX,SizeY}`. Every PV the viewer uses is
+built from the prefix, so changing the prefix moves them all.
 
 ### Command-line options
 
 | Option | Description |
 | --- | --- |
 | `prefix` | Top-level PV prefix, or the full array PV with `--raw-waveform`. |
-| `--pva-suffix` | PVA plugin suffix (default `Pva1:`). |
+| `--image-suffix` | Suffix of the NTNDArray image PV (default `Pva1:Image`). |
 | `--num-rois N` | Number of ROIs (default 4). |
 | `--roi-suffix-pattern` | Format string for ROI suffixes, given 1..N (default `ROI{}:`). |
 | `--raw-waveform` | The PV is a flat array, not an NTNDArray. Requires `--image-shape`. |
 | `--image-shape ROWS COLS` | Image size used to reshape a raw waveform. |
 | `--color` | The raw waveform is interleaved RGB. |
-| `--ca` | Connect to the raw waveform over Channel Access instead of PVAccess. |
+| `--ca` | Use Channel Access instead of PVAccess for all PVs (array, ROIs, camera). Requires `--raw-waveform`. |
 | `--scale MIN MAX` | Start in manual scaling over this range. |
 | `--log-scale` | Start with log intensity scaling. |
 | `--preserve-aspect-ratio` | Keep square pixels when the window is resized (default off). |
@@ -48,9 +49,10 @@ ROI PVs are still built as `<prefix><roi-suffix>...`.
 
 ### Channel Access
 
-Add `--ca` to read a plain waveform over Channel Access instead of PVAccess,
-for example the `ArrayData` PV of an areaDetector NDStdArrays plugin. `--ca`
-only works with `--raw-waveform`; NTNDArrays are PVAccess only.
+Add `--ca` to use Channel Access instead of PVAccess for every PV the viewer
+touches: the plain waveform (for example the `ArrayData` PV of an
+areaDetector NDStdArrays plugin), the ROI PVs and the camera control PVs.
+`--ca` only works with `--raw-waveform`; NTNDArrays are PVAccess only.
 
 ```bash
 ntnda-qt-viewer DEV:XSPD1:image1:ArrayData --ca --raw-waveform --image-shape 1024 1024
@@ -81,7 +83,7 @@ ntnda-qt-viewer --sim spot --camera-controls
 2. **Prefix** (or **PV** in raw waveform mode): editable while disconnected.
 3. **Settings** menu; see [Settings menu](#settings-menu).
 4. **Connect / Disconnect**: subscribe to or unsubscribe from the image PV.
-   The prefix, PVA suffix and ROI management are locked while connected.
+   The prefix, image suffix and ROI management are locked while connected.
    These control the image stream only; camera acquisition is started and
    stopped from the [camera controls](#camera-controls).
 5. **Image view** with the crosshair (profile) lines and ROI overlays.
@@ -150,9 +152,11 @@ becomes **Stop** while the camera is acquiring. The start of the status bar
 shows the acquire state and the number of images acquired so far
 (`NumImagesCounter_RBV`), for example `Acquiring | 37 images | 20.0 FPS | ...`.
 
-The cam PVs are read over PVAccess, so the IOC needs QSRV, and only while the
-viewer is connected and the bar is shown; otherwise the controls are
-disabled. The bar fits on one line down to a window about 620 px wide and
+The cam PVs are read over PVAccess (so the IOC needs QSRV), or Channel Access
+with `--ca`, and only while the viewer is connected and the bar is shown;
+otherwise the controls are disabled. When embedding, each control can
+instead be backed by other PVs or by a callback; see
+[Driving the camera controls](embedding.md#driving-the-camera-controls). The bar fits on one line down to a window about 620 px wide and
 wraps onto more lines below that.
 
 ## Settings menu
@@ -162,7 +166,7 @@ wraps onto more lines below that.
 | Item | Description |
 | --- | --- |
 | Scaling... | Opens the scaling dialog (below). |
-| PVA Suffix... | Changes the PVA plugin suffix. Hidden in raw waveform mode. |
+| Image Suffix... | Changes the image PV suffix. Hidden in raw waveform mode. |
 | Max Framerate... | Caps the display refresh rate (1–240 FPS, default 30). |
 | ROI Management... | Opens the ROI management dialog. |
 | Show Profile Lines | Shows or hides the crosshair lines. |
