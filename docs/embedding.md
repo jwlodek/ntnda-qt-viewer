@@ -184,6 +184,80 @@ def on_click(x: int, y: int) -> None:
 viewer.add_click_hook(on_click)
 ```
 
+## Reacting to drags on the image
+
+`viewer.add_drag_hook(hook)` calls `hook(state, x, y, dx, dy)` during a
+left-drag on the image. `state` is a `DragState`: `START` when the drag
+begins, then `MOVE` as the mouse moves, then `FINISH` once when the button is
+released. `x` and `y` are the integer pixel column and row where the drag
+started, and `dx` and `dy` the whole-pixel offset of the mouse from there
+(positive right and down). The offset can point outside the image if the
+mouse leaves it.
+
+While any drag hook is registered, left-drags that start on the image go to
+the hooks instead of panning it. Drags that start off the image (when zoomed
+out), on ROIs or on crosshair lines behave as usual, and scroll-wheel zoom
+and double-click reset still work. Remove a hook with
+`viewer.remove_drag_hook(hook)`; left-drag pans again once none remain.
+
+```python
+from ntnda_qt_viewer import DragState
+
+
+def on_drag(state: DragState, x: int, y: int, dx: int, dy: int) -> None:
+    if state is DragState.FINISH:
+        print(f"dragged from ({x}, {y}) to ({x + dx}, {y + dy})")
+
+
+viewer.add_drag_hook(on_drag)
+```
+
+## Getting the image
+
+`viewer.current_image` is the frame being shown, as received: `(rows, cols)`
+or `(rows, cols, 3)` in its original dtype, before scaling or colormaps, or
+`None` before the first frame. It is a read-only NumPy array that shares
+memory with the viewer's frame, so reading it costs nothing even for large
+images. Writing to it raises `ValueError`; call `.copy()` for an array you can
+modify. New frames replace the image rather than overwrite it, so an array you
+hold on to keeps its contents. Read it from the Qt main thread, for example
+inside a click or drag hook:
+
+```python
+def on_click(x: int, y: int) -> None:
+    image = viewer.current_image
+    print(f"value at ({x}, {y}): {image[y, x]}")
+```
+
+## Drawing over the image
+
+`viewer.image_view_box` is the pyqtgraph `ViewBox` the image is drawn in.
+Items added to it use image pixel coordinates, the same ones click and drag
+hooks receive: (0, 0) is the top-left pixel, x runs along columns and y along
+rows, and pixel `(x, y)` covers `x..x+1` and `y..y+1`. Add overlays with
+`ignoreBounds=True` so that double-click reset still zooms to the image. For
+example, a rectangle that previews a drag:
+
+```python
+import pyqtgraph as pg
+from qtpy.QtCore import QRectF
+
+from ntnda_qt_viewer import DragState
+
+preview = pg.QtWidgets.QGraphicsRectItem()
+preview.setPen(pg.mkPen("m", width=2))
+preview.hide()
+viewer.image_view_box.addItem(preview, ignoreBounds=True)
+
+
+def on_drag(state: DragState, x: int, y: int, dx: int, dy: int) -> None:
+    preview.setRect(QRectF(x, y, dx, dy).normalized())
+    preview.setVisible(state is not DragState.FINISH)
+
+
+viewer.add_drag_hook(on_drag)
+```
+
 ## Custom colors
 
 Pass a `ViewerColors` to restyle the plots, for example to match a light

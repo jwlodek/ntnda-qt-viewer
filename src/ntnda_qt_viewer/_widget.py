@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 import functools
 import logging
 import time
@@ -56,7 +57,7 @@ from ._epics import _EpicsClient
 from ._layouts import _FlowLayout
 from ._p4p import NTNDAProvider
 
-__all__ = ["NTNDAViewerWidget", "ViewerColors"]
+__all__ = ["DragState", "NTNDAViewerWidget", "ViewerColors"]
 
 logger = logging.getLogger(__name__)
 
@@ -172,17 +173,42 @@ class _ROIModel:
     visible: bool = False
 
 
+class DragState(enum.Enum):
+    """Stage of a left-drag on the image, passed to drag hooks."""
+
+    START = "start"
+    """The mouse moved with the button held; the drag began."""
+    MOVE = "move"
+    """The mouse moved further during the drag."""
+    FINISH = "finish"
+    """The button was released; this is the drag's last call."""
+
+
+# state, drag start and current position, both in view (image) coordinates.
+# Returns whether the drag is handled; only the START return value is used.
+_ImageDragCallback = Callable[[DragState, QPointF, QPointF], bool]
+
+
 class _ImageViewBox(pg.ViewBox):
-    """ViewBox with right-drag zoom-to-rect and double-click reset."""
+    """ViewBox with right-drag zoom-to-rect and double-click reset.
+
+    With an image drag callback set, left-drags it accepts at their start
+    go to the callback instead of panning.
+    """
 
     def __init__(self) -> None:
         super().__init__()
         self._set_roi_mode = False
         self._roi_drag_callback: _RoiDragCallback | None = None
+        self._image_drag_callback: _ImageDragCallback | None = None
+        self._image_drag_active = False
 
     def set_roi_drag_mode(self, enabled: bool, callback: _RoiDragCallback) -> None:
         self._set_roi_mode = enabled
         self._roi_drag_callback = callback
+
+    def set_image_drag_callback(self, callback: _ImageDragCallback | None) -> None:
+        self._image_drag_callback = callback
 
     def mouseDoubleClickEvent(self, ev: QGraphicsSceneMouseEvent) -> None:
         self.autoRange(padding=0)
@@ -203,8 +229,32 @@ class _ImageViewBox(pg.ViewBox):
                 self.rbScaleBox.hide()
             else:
                 self.updateScaleBox(ev.buttonDownPos(), ev.pos())
+        elif ev.button() == Qt.MouseButton.LeftButton and self._handle_image_drag(ev):
+            ev.accept()
         else:
             super().mouseDragEvent(ev, axis)
+
+    def _handle_image_drag(self, ev: MouseDragEvent) -> bool:
+        """Send a left-drag to the image drag callback; False lets it pan."""
+        callback = self._image_drag_callback
+        if ev.isStart():
+            self._image_drag_active = False
+        elif not self._image_drag_active:
+            return False
+        if callback is None:
+            self._image_drag_active = False
+            return False
+        start = self.mapToView(ev.buttonDownPos())
+        current = self.mapToView(ev.pos())
+        if ev.isStart():
+            self._image_drag_active = callback(DragState.START, start, current)
+            return self._image_drag_active
+        if ev.isFinish():
+            self._image_drag_active = False
+            callback(DragState.FINISH, start, current)
+        else:
+            callback(DragState.MOVE, start, current)
+        return True
 
 
 class _RotatedTickAxisItem(pg.AxisItem):
@@ -549,6 +599,7 @@ class NTNDAViewerWidget(QWidget):
         self._hover_y: int = -1
         self._roi_set_mode_active = self._set_roi_mode
         self._click_hooks: list[Callable[[int, int], object]] = []
+        self._drag_hooks: list[Callable[[DragState, int, int, int, int], object]] = []
         self._show_camera_controls = show_camera_controls
         self._cam_suffix = cam_suffix
         self._camera_controls_spec = camera_controls
@@ -2374,6 +2425,93 @@ class NTNDAViewerWidget(QWidget):
         """Remove a hook added with :meth:`add_click_hook`."""
         self._click_hooks.remove(hook)
         logger.debug("Removed click hook %r", hook)
+
+    def add_drag_hook(
+        self, hook: Callable[[DragState, int, int, int, int], object]
+    ) -> None:
+        """Call ``hook(state, x, y, dx, dy)`` while the image is left-dragged.
+
+        ``state`` is :attr:`DragState.START` when the drag begins, then
+        :attr:`DragState.MOVE` as the mouse moves, and :attr:`DragState.FINISH`
+        once when the button is released. ``x`` and ``y`` are the integer
+        pixel column and row where the drag started, like :meth:`add_click_hook`,
+        and ``dx`` and ``dy`` the whole-pixel offset of the mouse from there
+        (positive right and down). They may point outside the image if the
+        mouse leaves it.
+
+        While any drag hook is registered, left-drags that start on the image
+        go to the hooks instead of panning it; drags that start off the image
+        (when zoomed out), on ROIs or on crosshair lines behave as usual.
+        Scroll-wheel zoom and double-click reset are unaffected. Hooks run on
+        the Qt main thread.
+        """
+        self._drag_hooks.append(hook)
+        self._image_vb.set_image_drag_callback(self._on_image_drag)
+        logger.debug("Added drag hook %r", hook)
+
+    def remove_drag_hook(
+        self, hook: Callable[[DragState, int, int, int, int], object]
+    ) -> None:
+        """Remove a hook added with :meth:`add_drag_hook`.
+
+        Left-drag pans the image again once no drag hooks remain.
+        """
+        self._drag_hooks.remove(hook)
+        if not self._drag_hooks:
+            self._image_vb.set_image_drag_callback(None)
+        logger.debug("Removed drag hook %r", hook)
+
+    def _on_image_drag(
+        self, state: DragState, start: QPointF, current: QPointF
+    ) -> bool:
+        if self._current_image is None or not self._drag_hooks:
+            return False
+        x, y = int(np.floor(start.x())), int(np.floor(start.y()))
+        if state is DragState.START:
+            rows, cols = self._current_image.shape[:2]
+            if not (0 <= x < cols and 0 <= y < rows):
+                return False  # off the image: pan as usual
+        dx = int(np.floor(current.x())) - x
+        dy = int(np.floor(current.y())) - y
+        for hook in list(self._drag_hooks):
+            try:
+                hook(state, x, y, dx, dy)
+            except Exception:
+                logger.exception("Drag hook %r failed", hook)
+        return True
+
+    @property
+    def image_view_box(self) -> pg.ViewBox:
+        """The view box the image is drawn in.
+
+        Items added to it use image pixel coordinates, as :attr:`current_image`,
+        click hooks and drag hooks do: (0, 0) at the top-left pixel, x along
+        columns, y along rows. Pixel ``(x, y)`` covers ``x..x+1`` and
+        ``y..y+1``, so its center is at ``(x + 0.5, y + 0.5)``. Add overlays
+        with ``addItem(item, ignoreBounds=True)`` so that double-click reset
+        still zooms to the image rather than to them.
+        """
+        return self._image_vb
+
+    @property
+    def current_image(self) -> np.ndarray | None:
+        """The image currently shown, as a read-only array, or ``None``.
+
+        The frame is as received, in its original dtype and before any
+        scaling or colormap: ``(rows, cols)`` for mono or ``(rows, cols, 3)``
+        for RGB images. ``None`` before the first frame. It is a read-only
+        view rather than a copy, so reading it is free; writing to it raises
+        ``ValueError``, and ``.copy()`` gives a writable array. New frames
+        replace the image instead of overwriting it, so an array read earlier
+        keeps its contents. Read it from the Qt main thread, which is also
+        where click and drag hooks run.
+        """
+        if self._current_image is None:
+            return None
+        # A view, not a copy: the viewer never changes a frame in place.
+        view = self._current_image.view()
+        view.flags.writeable = False
+        return view
 
     def _on_mouse_clicked(self, event: MouseClickEvent) -> None:
         if not self._click_hooks or self._current_image is None:

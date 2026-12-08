@@ -10,7 +10,7 @@ import logging
 from ._camera import CameraControls, CameraPV
 from ._p4p import NTNDAProvider
 from ._version import __version__
-from ._widget import NTNDAViewerWidget, ViewerColors
+from ._widget import DragState, NTNDAViewerWidget, ViewerColors
 
 # The application decides where these records go; without a handler here,
 # Python's lastResort printer writes every warning to stderr.
@@ -20,6 +20,7 @@ __all__ = [
     "__version__",
     "CameraControls",
     "CameraPV",
+    "DragState",
     "NTNDAViewerWidget",
     "NTNDAProvider",
     "ViewerColors",

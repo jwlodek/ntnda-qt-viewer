@@ -985,3 +985,110 @@ def test_widget_indicator_follows_connection_without_pvs(
     assert green not in pv_widget._indicator.styleSheet()
     pv_widget._on_new_frame(np.zeros((2, 2), dtype=np.uint8))
     assert green in pv_widget._indicator.styleSheet()
+
+
+@pytest.mark.usefixtures("mock_pg")
+def test_widget_current_image(mocker: MockerFixture, qapp: QCoreApplication) -> None:
+    from ntnda_qt_viewer import NTNDAViewerWidget
+
+    mocker.patch("ntnda_qt_viewer._widget.NTNDAProvider")
+    widget = NTNDAViewerWidget("DEV:")
+    assert widget.current_image is None
+
+    frame = np.arange(12, dtype=np.uint16).reshape(3, 4)
+    widget._pending_image = frame
+    widget._refresh_display()
+    image = widget.current_image
+    assert image is not None
+    np.testing.assert_array_equal(image, frame)
+    assert image.dtype == np.uint16  # raw, before scaling
+    # A read-only view: no copy, and callers can't corrupt the display.
+    assert np.shares_memory(image, frame)
+    with pytest.raises(ValueError, match="read-only"):
+        image[0, 0] = 999
+    assert widget._current_image is not None
+    assert widget._current_image.flags.writeable
+    assert image.copy().flags.writeable
+
+    # New frames replace the image, so an earlier array keeps its contents.
+    widget._pending_image = np.full((3, 4), 7, dtype=np.uint16)
+    widget._refresh_display()
+    np.testing.assert_array_equal(image, frame)
+    current = widget.current_image
+    assert current is not None and current[0, 0] == 7
+
+
+def test_widget_drag_hooks(mocker: MockerFixture, qapp: QCoreApplication) -> None:
+    import pyqtgraph
+    from qtpy.QtCore import QPointF
+
+    from ntnda_qt_viewer import DragState, NTNDAViewerWidget
+
+    mocker.patch("ntnda_qt_viewer._widget.NTNDAProvider")
+    pan = mocker.patch.object(pyqtgraph.ViewBox, "mouseDragEvent")
+    widget = NTNDAViewerWidget("DEV:")
+    widget._current_image = np.zeros((6, 10), dtype=np.uint8)
+    vb = widget._image_vb
+    # Scene and view coordinates coincide for these fake events.
+    mocker.patch.object(vb, "mapToView", side_effect=lambda p: p)
+
+    def drag(start: tuple[float, float], *points: tuple[float, float]) -> None:
+        for i, point in enumerate(points):
+            ev = mocker.MagicMock()
+            ev.button.return_value = Qt.MouseButton.LeftButton
+            ev.isStart.return_value = i == 0
+            ev.isFinish.return_value = i == len(points) - 1
+            ev.buttonDownPos.return_value = QPointF(*start)
+            ev.pos.return_value = QPointF(*point)
+            vb.mouseDragEvent(ev)
+
+    calls: list[tuple[object, ...]] = []
+    hook = lambda *args: calls.append(args)  # noqa: E731
+    failing = mocker.MagicMock(side_effect=RuntimeError("boom"))
+    widget.add_drag_hook(failing)  # errors are logged, other hooks still run
+    widget.add_drag_hook(hook)
+
+    drag((3.5, 2.5), (4.2, 2.5), (6.9, 0.1), (12.0, 2.0))
+    assert calls == [
+        (DragState.START, 3, 2, 1, 0),
+        (DragState.MOVE, 3, 2, 3, -2),
+        (DragState.FINISH, 3, 2, 9, 0),  # may leave the image
+    ]
+    assert failing.call_count == 3
+    pan.assert_not_called()
+
+    # A drag starting off the image pans instead.
+    calls.clear()
+    drag((-1.0, 2.0), (1.0, 2.0), (2.0, 2.0))
+    assert calls == []
+    assert pan.call_count == 2
+
+    widget.remove_drag_hook(failing)
+    widget.remove_drag_hook(hook)
+    drag((3.5, 2.5), (4.5, 2.5))
+    assert calls == []
+    assert pan.call_count == 3
+
+
+def test_widget_image_view_box(mocker: MockerFixture, qapp: QCoreApplication) -> None:
+    import pyqtgraph
+    from qtpy.QtCore import QPointF
+
+    from ntnda_qt_viewer import NTNDAViewerWidget
+
+    mocker.patch("ntnda_qt_viewer._widget.NTNDAProvider")
+    widget = NTNDAViewerWidget("DEV:")
+    widget._pending_image = np.zeros((6, 10), dtype=np.uint16)
+    widget._refresh_display()
+    vb = widget.image_view_box
+    assert widget._image_item in vb.addedItems
+
+    # View coordinates are image pixels: pixel (x, y)'s center is (x+0.5, y+0.5).
+    pixel_center = QPointF(7.5, 2.5)
+    assert vb.mapFromItemToView(widget._image_item, pixel_center) == pixel_center
+
+    # An overlay added with ignoreBounds doesn't change double-click reset.
+    overlay = pyqtgraph.ScatterPlotItem([500.0], [500.0])
+    vb.addItem(overlay, ignoreBounds=True)
+    vb.mouseDoubleClickEvent(mocker.MagicMock())
+    assert vb.viewRange() == [[0, 10], [0, 6]]

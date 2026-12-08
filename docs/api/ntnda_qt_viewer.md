@@ -10,6 +10,7 @@ Classe | Description
 --- | ---
 [CameraControls](#cameracontrols) | Where each camera control gets and sends its values.
 [CameraPV](#camerapv) | A setpoint PV and the PV that reads it back.
+[DragState](#dragstate) | Stage of a left-drag on the image, passed to drag hooks.
 [NTNDAProvider](#ntndaprovider) | Subscribes to an image PV and emits frames as numpy arrays.
 [NTNDAViewerWidget](#ntndaviewerwidget) | Live image viewer for EPICS NTNDArray (or flat waveform) PVs.
 [ViewerColors](#viewercolors) | Colors of the viewer's plot elements.
@@ -98,6 +99,12 @@ Method | Description
 def with_prefix(self, prefix: 'str') -> 'CameraPV'
 ```
 The full PV names under ``prefix``.
+
+## DragState
+```Python
+class DragState(Enum)
+```
+Stage of a left-drag on the image, passed to drag hooks.
 
 ## NTNDAProvider
 ```Python
@@ -198,6 +205,8 @@ Method | Description
 [push_frame](#push_frame) | Display ``image`` directly, bypassing CA and PVA.
 [add_click_hook](#add_click_hook) | Call ``hook(x, y)`` whenever the image is left-clicked.
 [remove_click_hook](#remove_click_hook) | Remove a hook added with :meth:`add_click_hook`.
+[add_drag_hook](#add_drag_hook) | Call ``hook(state, x, y, dx, dy)`` while the image is left-dragged.
+[remove_drag_hook](#remove_drag_hook) | Remove a hook added with :meth:`add_drag_hook`.
 [closeEvent](#closeevent) | Stop the image and camera monitors and close the ROI PV context.
 
 ### set_colors
@@ -300,6 +309,34 @@ before the first frame are ignored. Hooks run on the Qt main thread.
 def remove_click_hook(self, hook: 'Callable[[int, int], object]') -> 'None'
 ```
 Remove a hook added with :meth:`add_click_hook`.
+
+### add_drag_hook
+```Python
+def add_drag_hook(self, hook: 'Callable[[DragState, int, int, int, int], object]') -> 'None'
+```
+Call ``hook(state, x, y, dx, dy)`` while the image is left-dragged.
+
+``state`` is :attr:`DragState.START` when the drag begins, then
+:attr:`DragState.MOVE` as the mouse moves, and :attr:`DragState.FINISH`
+once when the button is released. ``x`` and ``y`` are the integer
+pixel column and row where the drag started, like :meth:`add_click_hook`,
+and ``dx`` and ``dy`` the whole-pixel offset of the mouse from there
+(positive right and down). They may point outside the image if the
+mouse leaves it.
+
+While any drag hook is registered, left-drags that start on the image
+go to the hooks instead of panning it; drags that start off the image
+(when zoomed out), on ROIs or on crosshair lines behave as usual.
+Scroll-wheel zoom and double-click reset are unaffected. Hooks run on
+the Qt main thread.
+
+### remove_drag_hook
+```Python
+def remove_drag_hook(self, hook: 'Callable[[DragState, int, int, int, int], object]') -> 'None'
+```
+Remove a hook added with :meth:`add_drag_hook`.
+
+Left-drag pans the image again once no drag hooks remain.
 
 ### closeEvent
 ```Python
