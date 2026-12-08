@@ -389,6 +389,14 @@ def test_widget_camera_mixed_sources(
     def enabled() -> dict[str, bool]:
         return {key: c.isEnabled() for key, c in bar._controls.items()}
 
+    # Only configured controls are shown.
+    assert {k: not w.isHidden() for k, w in bar._shown_widgets.items()} == {
+        "acquiring": True,
+        "exposure_time": True,
+        "image_mode": False,
+        "trigger_mode": False,
+        "num_images": True,
+    }
     # Callbacks work right away; PV-backed controls once connected.
     assert enabled() == {
         "exposure_time": True,
@@ -479,3 +487,23 @@ def test_widget_use_ca_for_all_pvs(
     assert ("DEV:Arraycam1:AcquireTime", 0.25) in puts
     assert ("DEV:ArrayROI1:SizeX", 2) in puts
     caget.assert_awaited_with("DEV:ArrayROI1:MinX", timeout=5.0)
+
+
+@pytest.mark.usefixtures("mock_pg")
+def test_widget_camera_bar_hidden_without_controls(
+    mocker: MockerFixture, qapp: QCoreApplication
+) -> None:
+    from ntnda_qt_viewer import CameraControls, NTNDAViewerWidget
+
+    mocker.patch("ntnda_qt_viewer._widget.NTNDAProvider")
+    mocker.patch("ntnda_qt_viewer._epics.Context")
+    widget = NTNDAViewerWidget(
+        "DEV:",
+        show_camera_controls=True,
+        camera_controls=CameraControls(num_images_counter="Count"),
+    )
+    widget.show()
+    # Nothing to set, so no empty bar; the counter still reaches the status bar.
+    assert not widget._camera_bar.isVisible()
+    assert widget.camera_controls_visible
+    widget.close()

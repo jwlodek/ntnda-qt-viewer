@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pytest_mock import MockerFixture
-from qtpy.QtCore import QRect, QSize
+from qtpy.QtCore import QCoreApplication, QRect, QSize
 
 
 def test_flow_layout_creation() -> None:
@@ -96,3 +96,23 @@ def test_flow_layout_minimum_size(mocker: MockerFixture) -> None:
     min_size = layout.minimumSize()
     assert min_size.width() > 0
     assert min_size.height() > 0
+
+
+def test_flow_layout_skips_hidden_widgets(qapp: QCoreApplication) -> None:
+    """Hidden widgets take no space, so the remaining ones close up."""
+    from qtpy.QtWidgets import QWidget
+
+    from ntnda_qt_viewer._layouts import _FlowLayout
+
+    container = QWidget()
+    layout = _FlowLayout(container, hspacing=10, vspacing=10)
+    widgets = [QWidget() for _ in range(3)]
+    for widget in widgets:
+        widget.setFixedSize(100, 20)
+        layout.addWidget(widget)
+
+    widgets[1].hide()
+    layout.setGeometry(QRect(0, 0, 230, 100))
+    # Without the hidden middle widget, the other two fit on one line.
+    assert widgets[2].geometry().topLeft().x() == 110
+    assert layout.heightForWidth(230) == 20

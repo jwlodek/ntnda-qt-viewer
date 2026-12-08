@@ -78,8 +78,10 @@ ntnda-qt-viewer --sim spot --camera-controls
 
 ![Annotated main window](images/main_window.png)
 
-1. **Connection indicator**: green while frames are arriving, red when
-   disconnected.
+1. **Connection indicator**: when reading PVs, green while frames are
+   arriving and red when disconnected. When frames are pushed in-process
+   (see [embedding](embedding.md#feeding-frames-in-process)), it simply
+   shows whether the viewer is connected.
 2. **Prefix** (or **PV** in raw waveform mode): editable while disconnected.
 3. **Settings** menu; see [Settings menu](#settings-menu).
 4. **Connect / Disconnect**: subscribe to or unsubscribe from the image PV.

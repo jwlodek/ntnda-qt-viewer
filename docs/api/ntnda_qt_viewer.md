@@ -10,6 +10,7 @@ Classe | Description
 --- | ---
 [CameraControls](#cameracontrols) | Where each camera control gets and sends its values.
 [CameraPV](#camerapv) | A setpoint PV and the PV that reads it back.
+[DragState](#dragstate) | Stage of a left-drag on the image, passed to drag hooks.
 [NTNDAProvider](#ntndaprovider) | Subscribes to an image PV and emits frames as numpy arrays.
 [NTNDAViewerWidget](#ntndaviewerwidget) | Live image viewer for EPICS NTNDArray (or flat waveform) PVs.
 [ViewerColors](#viewercolors) | Colors of the viewer's plot elements.
@@ -21,7 +22,7 @@ class CameraControls(object)
 Where each camera control gets and sends its values.
 
 Each control can be backed by a setpoint callback or by PVs, mixed
-freely; a control left as ``None`` is disabled. A PV-backed control
+freely; a control left as ``None`` is hidden. A PV-backed control
 writes its setpoint PV and shows its monitored readback PV, over
 PVAccess or Channel Access as the viewer's ``use_ca`` selects, while the
 viewer is connected. A callback runs on the Qt main thread when the user
@@ -98,6 +99,12 @@ Method | Description
 def with_prefix(self, prefix: 'str') -> 'CameraPV'
 ```
 The full PV names under ``prefix``.
+
+## DragState
+```Python
+class DragState(Enum)
+```
+Stage of a left-drag on the image, passed to drag hooks.
 
 ## NTNDAProvider
 ```Python
@@ -177,8 +184,8 @@ log_scale | bool | True | None | Start with log intensity scaling. Default ``Fal
 auto_scale_method | {"percentile", "sigma", "minmax"} | True | None | How levels are chosen in auto scaling. Default ``"percentile"``.
 auto_scale_percentiles | tuple of float | True | None | Low and high clip percentiles for ``"percentile"``. Default ``(0.1, 99.9)``.
 auto_scale_n_sigma | float | True | None | N for ``"sigma"``: median +/- N robust standard deviations. Default ``3.0``.
-push_frame | callable or None | True | None | Registration function called once with :meth:`push_frame`, e.g. ``camera.subscribe``. When given (callback mode) the viewer never talks to CA/PVA: frames come only from the hook and ROIs are kept in memory. Default ``None`` reads frames and ROIs from PVs.
-show_camera_controls | bool | True | None | Show the camera controls bar (exposure time, image mode, trigger mode, number of images and an Acquire/Stop toggle) under the top row; the acquire state and images acquired appear in the status bar. Default ``False``.
+push_frame | callable or None | True | None | Registration function called once with :meth:`push_frame`, e.g. ``camera.subscribe``. When given (callback mode) the viewer never talks to CA/PVA: frames come only from the hook, ROIs are kept in memory, and the connection indicator shows whether the viewer is connected. Default ``None`` reads frames and ROIs from PVs.
+show_camera_controls | bool | True | None | Show the camera controls bar (exposure time, image mode, trigger mode, number of images and an Acquire/Stop toggle) under the top row; the acquire state and images acquired appear in the status bar. Controls not configured in ``camera_controls`` are hidden. Default ``False``.
 cam_suffix | str | True | None | areaDetector cam plugin suffix used when ``camera_controls`` is ``None``: the controls then use ``CameraControls.for_area_detector(cam_suffix)``, i.e. the ``<prefix><cam_suffix>`` ``AcquireTime``, ``ImageMode``, ``TriggerMode``, ``NumImages`` and ``Acquire`` PVs with their ``_RBV`` readbacks and ``NumImagesCounter_RBV``. Default ``"cam1:"``.
 camera_controls | CameraControls or None | True | None | What backs each camera control: setpoint callbacks, PVs or nothing, mixed freely and independent of ``push_frame``. PV names are suffixes appended to the prefix, and are followed while the viewer is connected; callback-backed controls report readbacks with :meth:`set_camera_readbacks`. Default ``None`` uses the areaDetector cam PVs (see ``cam_suffix``).
 
@@ -198,6 +205,8 @@ Method | Description
 [push_frame](#push_frame) | Display ``image`` directly, bypassing CA and PVA.
 [add_click_hook](#add_click_hook) | Call ``hook(x, y)`` whenever the image is left-clicked.
 [remove_click_hook](#remove_click_hook) | Remove a hook added with :meth:`add_click_hook`.
+[add_drag_hook](#add_drag_hook) | Call ``hook(state, x, y, dx, dy)`` while the image is left-dragged.
+[remove_drag_hook](#remove_drag_hook) | Remove a hook added with :meth:`add_drag_hook`.
 [closeEvent](#closeevent) | Stop the image and camera monitors and close the ROI PV context.
 
 ### set_colors
@@ -300,6 +309,34 @@ before the first frame are ignored. Hooks run on the Qt main thread.
 def remove_click_hook(self, hook: 'Callable[[int, int], object]') -> 'None'
 ```
 Remove a hook added with :meth:`add_click_hook`.
+
+### add_drag_hook
+```Python
+def add_drag_hook(self, hook: 'Callable[[DragState, int, int, int, int], object]') -> 'None'
+```
+Call ``hook(state, x, y, dx, dy)`` while the image is left-dragged.
+
+``state`` is :attr:`DragState.START` when the drag begins, then
+:attr:`DragState.MOVE` as the mouse moves, and :attr:`DragState.FINISH`
+once when the button is released. ``x`` and ``y`` are the integer
+pixel column and row where the drag started, like :meth:`add_click_hook`,
+and ``dx`` and ``dy`` the whole-pixel offset of the mouse from there
+(positive right and down). They may point outside the image if the
+mouse leaves it.
+
+While any drag hook is registered, left-drags that start on the image
+go to the hooks instead of panning it; drags that start off the image
+(when zoomed out), on ROIs or on crosshair lines behave as usual.
+Scroll-wheel zoom and double-click reset are unaffected. Hooks run on
+the Qt main thread.
+
+### remove_drag_hook
+```Python
+def remove_drag_hook(self, hook: 'Callable[[DragState, int, int, int, int], object]') -> 'None'
+```
+Remove a hook added with :meth:`add_drag_hook`.
+
+Left-drag pans the image again once no drag hooks remain.
 
 ### closeEvent
 ```Python

@@ -79,7 +79,7 @@ class CameraPV:
         return CameraPV(f"{prefix}{self.setpoint}", f"{prefix}{self.readback_pv}")
 
 
-# A control's source: a setpoint callback, PVs, or None to disable it.
+# A control's source: a setpoint callback, PVs, or None to hide it.
 CameraSource = Callable[..., object] | CameraPV | None
 
 
@@ -88,7 +88,7 @@ class CameraControls:
     """Where each camera control gets and sends its values.
 
     Each control can be backed by a setpoint callback or by PVs, mixed
-    freely; a control left as ``None`` is disabled. A PV-backed control
+    freely; a control left as ``None`` is hidden. A PV-backed control
     writes its setpoint PV and shows its monitored readback PV, over
     PVAccess or Channel Access as the viewer's ``use_ca`` selects, while the
     viewer is connected. A callback runs on the Qt main thread when the user
@@ -274,6 +274,9 @@ class _CameraControlsBar(QWidget):
         )
         groups = QWidget(self)
         flow = _FlowLayout(groups, margin=0, hspacing=12, vspacing=4)
+        # The widget hidden to hide each control: its label+input group, or
+        # the Acquire/Stop button itself.
+        self._shown_widgets: dict[str, QWidget] = {ACQUIRING: self._acquire_btn}
         for label, key in (
             ("Exposure (s)", EXPOSURE_TIME),
             ("Mode", IMAGE_MODE),
@@ -288,6 +291,7 @@ class _CameraControlsBar(QWidget):
             group_layout.addWidget(QLabel(label))
             group_layout.addWidget(self._controls[key])
             flow.addWidget(group)
+            self._shown_widgets[key] = group
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 0, 4, 0)
@@ -305,6 +309,11 @@ class _CameraControlsBar(QWidget):
     def set_controls_enabled(self, enabled: Mapping[str, bool]) -> None:
         for key, is_enabled in enabled.items():
             self._controls[key].setEnabled(is_enabled)
+
+    def set_controls_shown(self, shown: Mapping[str, bool]) -> None:
+        """Show only the configured controls; hidden ones take no space."""
+        for key, is_shown in shown.items():
+            self._shown_widgets[key].setHidden(not is_shown)
 
     def set_choices(self, key: str, choices: Sequence[str]) -> None:
         """Replace the options of an enum control, keeping the selection."""
