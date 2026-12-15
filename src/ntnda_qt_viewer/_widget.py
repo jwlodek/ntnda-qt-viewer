@@ -6,6 +6,7 @@ import enum
 import functools
 import logging
 import time
+import weakref
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields, replace
 from typing import SupportsInt, cast
@@ -74,7 +75,26 @@ _AUTO_SCALE_N_SIGMA = 3.0
 # Auto levels are estimated from at most this many evenly strided pixels.
 _AUTO_SCALE_MAX_SAMPLES = 262_144
 
-_RoiDragCallback = Callable[[float, float, float, float], None]
+
+def _weak_slot(
+    method: Callable[..., object], *args: object, forward: bool = True
+) -> Callable[..., None]:
+    """A signal slot calling ``method(*args, *signal_args)`` through a weak ref.
+
+    Senders such as actions, buttons and ROIs are children of the viewer, so
+    a slot holding the viewer strongly forms a cycle through C++ that Python's
+    garbage collector can't see, and the viewer is never freed. With
+    ``forward=False`` the signal's own arguments are dropped.
+    """
+    ref = weakref.WeakMethod(method)  # type: ignore[arg-type]
+
+    def slot(*signal_args: object) -> None:
+        bound = ref()
+        if bound is not None:
+            bound(*args, *(signal_args if forward else ()))
+
+    return slot
+
 
 _DEFAULT_ROI_COLORS = ("#00ff66", "#ffcc00", "#00d9ff", "#ff3366")
 _ROI_PEN_WIDTH = 3
@@ -82,6 +102,9 @@ _ROI_HOVER_PEN_WIDTH = 4
 # Percentage passed to QColor.lighter() for hovered ROI outlines.
 _ROI_HOVER_LIGHTNESS = 140
 _PROFILE_LINE_WIDTH = 2
+# A profile line for row/column n is drawn at n + 1, the pixel's bottom/right
+# edge, so lines on row/column 0 are fully inside the image.
+_LINE_OFFSET = 1
 
 
 @dataclass(frozen=True)
@@ -184,31 +207,35 @@ class DragState(enum.Enum):
     """The button was released; this is the drag's last call."""
 
 
-# state, drag start and current position, both in view (image) coordinates.
-# Returns whether the drag is handled; only the START return value is used.
-_ImageDragCallback = Callable[[DragState, QPointF, QPointF], bool]
-
-
 class _ImageViewBox(pg.ViewBox):
     """ViewBox with right-drag zoom-to-rect and double-click reset.
 
-    With an image drag callback set, left-drags it accepts at their start
-    go to the callback instead of panning.
+    It reports drags through signals rather than stored callbacks: it is the
+    viewer's Qt child, so holding the viewer's bound methods would form a
+    cycle through C++ that keeps the viewer alive.
     """
+
+    # x0, x1, y0, y1 of a right-drag rectangle in Set ROI mode.
+    roi_rectangle_drawn = Signal(float, float, float, float)
+    # DragState, start and current QPointF in view (image) coordinates, for
+    # left-drags starting on the image while image drags are enabled.
+    image_dragged = Signal(object, object, object)
 
     def __init__(self) -> None:
         super().__init__()
         self._set_roi_mode = False
-        self._roi_drag_callback: _RoiDragCallback | None = None
-        self._image_drag_callback: _ImageDragCallback | None = None
+        self._drag_image_item: pg.ImageItem | None = None
         self._image_drag_active = False
 
-    def set_roi_drag_mode(self, enabled: bool, callback: _RoiDragCallback) -> None:
+    def set_roi_drag_mode(self, enabled: bool) -> None:
         self._set_roi_mode = enabled
-        self._roi_drag_callback = callback
 
-    def set_image_drag_callback(self, callback: _ImageDragCallback | None) -> None:
-        self._image_drag_callback = callback
+    def set_image_drag_target(self, image_item: pg.ImageItem | None) -> None:
+        """Send left-drags starting on ``image_item`` to :attr:`image_dragged`.
+
+        ``None`` restores panning for every left-drag.
+        """
+        self._drag_image_item = image_item
 
     def mouseDoubleClickEvent(self, ev: QGraphicsSceneMouseEvent) -> None:
         self.autoRange(padding=0)
@@ -222,8 +249,8 @@ class _ImageViewBox(pg.ViewBox):
                 p2 = self.mapToView(ev.pos())
                 x0, x1 = sorted([p1.x(), p2.x()])
                 y0, y1 = sorted([p1.y(), p2.y()])
-                if self._set_roi_mode and self._roi_drag_callback is not None:
-                    self._roi_drag_callback(x0, x1, y0, y1)
+                if self._set_roi_mode:
+                    self.roi_rectangle_drawn.emit(x0, x1, y0, y1)
                 else:
                     self.setRange(xRange=(x0, x1), yRange=(y0, y1), padding=0)
                 self.rbScaleBox.hide()
@@ -235,25 +262,28 @@ class _ImageViewBox(pg.ViewBox):
             super().mouseDragEvent(ev, axis)
 
     def _handle_image_drag(self, ev: MouseDragEvent) -> bool:
-        """Send a left-drag to the image drag callback; False lets it pan."""
-        callback = self._image_drag_callback
-        if ev.isStart():
-            self._image_drag_active = False
-        elif not self._image_drag_active:
-            return False
-        if callback is None:
-            self._image_drag_active = False
-            return False
+        """Emit :attr:`image_dragged` for a left-drag; False lets it pan."""
+        image_item = self._drag_image_item
         start = self.mapToView(ev.buttonDownPos())
-        current = self.mapToView(ev.pos())
         if ev.isStart():
-            self._image_drag_active = callback(DragState.START, start, current)
-            return self._image_drag_active
-        if ev.isFinish():
-            self._image_drag_active = False
-            callback(DragState.FINISH, start, current)
+            # Take the drag only if it starts on the image (pixel bounds in
+            # view coordinates; empty before the first frame).
+            bounds = (
+                None
+                if image_item is None
+                else image_item.mapRectToView(image_item.boundingRect())
+            )
+            self._image_drag_active = bounds is not None and bounds.contains(start)
+            state = DragState.START
+        elif ev.isFinish():
+            state = DragState.FINISH
         else:
-            callback(DragState.MOVE, start, current)
+            state = DragState.MOVE
+        if not self._image_drag_active:
+            return False
+        if state is DragState.FINISH:
+            self._image_drag_active = False
+        self.image_dragged.emit(state, start, self.mapToView(ev.pos()))
         return True
 
 
@@ -709,7 +739,7 @@ class NTNDAViewerWidget(QWidget):
         self._image_plot.hideAxis("bottom")
         # Image convention (as in ImageJ): row 0 at the top, column 0 at the left.
         self._image_vb.invertY(True)
-        self._image_vb.set_roi_drag_mode(False, self._on_set_roi_rectangle)
+        self._image_vb.set_roi_drag_mode(False)
         self._image_item = pg.ImageItem(autoDownsample=True, axisOrder="row-major")
         self._image_plot.addItem(self._image_item)
 
@@ -764,6 +794,8 @@ class NTNDAViewerWidget(QWidget):
         # No setAspectLocked: its limit clamping shrinks the range on resize.
         self._image_vb.sigResized.connect(self._fit_aspect_ratio)
         self._image_vb.sigRangeChanged.connect(self._fit_aspect_ratio)
+        self._image_vb.roi_rectangle_drawn.connect(self._on_set_roi_rectangle)
+        self._image_vb.image_dragged.connect(self._on_image_drag)
 
         # --- status bar ---
         self._status_label = QLabel("Idle")
@@ -855,10 +887,9 @@ class NTNDAViewerWidget(QWidget):
             action.setChecked(pos == self._v_profile_position)
             v_pos_group.addAction(action)
 
-            def on_v_pos(_checked: bool = False, p: str = pos) -> None:
-                self._set_v_profile_position(p)
-
-            action.triggered.connect(on_v_pos)
+            action.triggered.connect(
+                _weak_slot(self._set_v_profile_position, pos, forward=False)
+            )
             self._v_profile_position_actions[pos] = action
 
         h_pos_menu = menu.addMenu("Horizontal Profile Position")
@@ -871,10 +902,9 @@ class NTNDAViewerWidget(QWidget):
             action.setChecked(pos == self._h_profile_position)
             h_pos_group.addAction(action)
 
-            def on_h_pos(_checked: bool = False, p: str = pos) -> None:
-                self._set_h_profile_position(p)
-
-            action.triggered.connect(on_h_pos)
+            action.triggered.connect(
+                _weak_slot(self._set_h_profile_position, pos, forward=False)
+            )
             self._h_profile_position_actions[pos] = action
 
         menu.addSeparator()
@@ -888,10 +918,9 @@ class NTNDAViewerWidget(QWidget):
             action.setChecked(name == self._selected_colormap)
             action_group.addAction(action)
 
-            def on_colormap(_checked: bool = False, cmap: str = name) -> None:
-                self._colormap_combo.setCurrentText(cmap)
-
-            action.triggered.connect(on_colormap)
+            action.triggered.connect(
+                _weak_slot(self._select_colormap, name, forward=False)
+            )
             self._colormap_actions[name] = action
 
         colors_action = menu.addAction("Colors...")
@@ -1248,20 +1277,18 @@ class NTNDAViewerWidget(QWidget):
             set_btn.setCheckable(True)
             set_btn.setFixedHeight(24)
 
-            def on_set_clicked(checked: bool = False, roi_idx: int = idx) -> None:
-                self._on_set_roi_button_clicked(roi_idx, checked)
-
-            set_btn.clicked.connect(on_set_clicked)
+            # The bool overload; the bare one would drop `checked`. PySide's
+            # stub doesn't declare signal overload indexing.
+            set_btn.clicked[bool].connect(  # type: ignore[index]
+                _weak_slot(self._on_set_roi_button_clicked, idx)
+            )
             group_layout.addWidget(set_btn)
             self._roi_set_buttons.append(set_btn)
 
             enable_check = QCheckBox("Enable")
             enable_check.setChecked(False)
 
-            def on_enable_toggled(visible: bool, roi_idx: int = idx) -> None:
-                self._toggle_roi_visibility(roi_idx, visible)
-
-            enable_check.toggled.connect(on_enable_toggled)
+            enable_check.toggled.connect(_weak_slot(self._toggle_roi_visibility, idx))
             group_layout.addWidget(enable_check)
             self._roi_enable_checks.append(enable_check)
             self._roi_controls_layout.addWidget(group)
@@ -1372,6 +1399,10 @@ class NTNDAViewerWidget(QWidget):
     def _clear_lookup_table(self) -> None:
         # pyqtgraph accepts None to clear the LUT, but its annotation omits it.
         self._image_item.setLookupTable(None)  # type: ignore
+
+    def _select_colormap(self, name: str) -> None:
+        # Via the combo, whose currentTextChanged applies the colormap.
+        self._colormap_combo.setCurrentText(name)
 
     def _on_colormap_changed(self, name: str) -> None:
         logger.debug("Colormap set to %s", name)
@@ -1742,7 +1773,7 @@ class NTNDAViewerWidget(QWidget):
         )
         self._set_roi_mode = enabled
         self._roi_set_mode_active = enabled
-        self._image_vb.set_roi_drag_mode(enabled, self._on_set_roi_rectangle)
+        self._image_vb.set_roi_drag_mode(enabled)
         if enabled:
             self._status_label.setText(
                 f"Set ROI mode: right-drag to define ROI{self._active_roi_idx + 1}"
@@ -1871,10 +1902,9 @@ class NTNDAViewerWidget(QWidget):
             rect.addScaleHandle([0.0, 0.5], [1.0, 0.5])
             rect.addScaleHandle([1.0, 0.5], [0.0, 0.5])
 
-            def on_region_changed(_roi: object = None, roi_idx: int = idx) -> None:
-                self._on_roi_region_changed(roi_idx)
-
-            rect.sigRegionChanged.connect(on_region_changed)
+            rect.sigRegionChanged.connect(
+                _weak_slot(self._on_roi_region_changed, idx, forward=False)
+            )
             rect.setVisible(False)
             self._image_plot.addItem(rect)
 
@@ -1974,11 +2004,13 @@ class NTNDAViewerWidget(QWidget):
         if self._updating_crosshair or self._current_image is None:
             return
         rows = self._current_image.shape[0]
-        # value() is a scalar for horizontal/vertical lines.
+        # value() is a scalar for horizontal/vertical lines. Lines sit on the
+        # bottom/right edge of the profiled pixel, so at row 0 the line is
+        # inside the image rather than on its border.
         row = cast(float, self._h_image_line.value())
-        self._cross_row = int(np.clip(round(row), 0, rows - 1))
+        self._cross_row = int(np.clip(round(row) - _LINE_OFFSET, 0, rows - 1))
         self._updating_crosshair = True
-        self._h_image_line.setValue(self._cross_row)
+        self._h_image_line.setValue(self._cross_row + _LINE_OFFSET)
         self._updating_crosshair = False
         self._sync_crosshairs_from_image()
 
@@ -1987,9 +2019,9 @@ class NTNDAViewerWidget(QWidget):
             return
         cols = self._current_image.shape[1]
         col = cast(float, self._v_image_line.value())
-        self._cross_col = int(np.clip(round(col), 0, cols - 1))
+        self._cross_col = int(np.clip(round(col) - _LINE_OFFSET, 0, cols - 1))
         self._updating_crosshair = True
-        self._v_image_line.setValue(self._cross_col)
+        self._v_image_line.setValue(self._cross_col + _LINE_OFFSET)
         self._updating_crosshair = False
         self._sync_crosshairs_from_image()
 
@@ -2335,8 +2367,8 @@ class NTNDAViewerWidget(QWidget):
             self._v_profile_plot.getViewBox().setYRange(0, rows, padding=0)
 
             self._updating_crosshair = True
-            self._h_image_line.setBounds((0, rows - 1))
-            self._v_image_line.setBounds((0, cols - 1))
+            self._h_image_line.setBounds((_LINE_OFFSET, rows - 1 + _LINE_OFFSET))
+            self._v_image_line.setBounds((_LINE_OFFSET, cols - 1 + _LINE_OFFSET))
             self._updating_crosshair = False
             self._cross_row = min(self._cross_row, rows - 1)
             self._cross_col = min(self._cross_col, cols - 1)
@@ -2361,8 +2393,8 @@ class NTNDAViewerWidget(QWidget):
             self._cross_row = 0
             self._cross_col = 0
             self._updating_crosshair = True
-            self._h_image_line.setValue(0)
-            self._v_image_line.setValue(0)
+            self._h_image_line.setValue(_LINE_OFFSET)
+            self._v_image_line.setValue(_LINE_OFFSET)
             self._updating_crosshair = False
             self._h_image_line.setVisible(self._show_profile_lines)
             self._v_image_line.setVisible(self._show_profile_lines)
@@ -2446,7 +2478,7 @@ class NTNDAViewerWidget(QWidget):
         the Qt main thread.
         """
         self._drag_hooks.append(hook)
-        self._image_vb.set_image_drag_callback(self._on_image_drag)
+        self._image_vb.set_image_drag_target(self._image_item)
         logger.debug("Added drag hook %r", hook)
 
     def remove_drag_hook(
@@ -2458,19 +2490,13 @@ class NTNDAViewerWidget(QWidget):
         """
         self._drag_hooks.remove(hook)
         if not self._drag_hooks:
-            self._image_vb.set_image_drag_callback(None)
+            self._image_vb.set_image_drag_target(None)
         logger.debug("Removed drag hook %r", hook)
 
     def _on_image_drag(
         self, state: DragState, start: QPointF, current: QPointF
-    ) -> bool:
-        if self._current_image is None or not self._drag_hooks:
-            return False
+    ) -> None:
         x, y = int(np.floor(start.x())), int(np.floor(start.y()))
-        if state is DragState.START:
-            rows, cols = self._current_image.shape[:2]
-            if not (0 <= x < cols and 0 <= y < rows):
-                return False  # off the image: pan as usual
         dx = int(np.floor(current.x())) - x
         dy = int(np.floor(current.y())) - y
         for hook in list(self._drag_hooks):
@@ -2478,7 +2504,6 @@ class NTNDAViewerWidget(QWidget):
                 hook(state, x, y, dx, dy)
             except Exception:
                 logger.exception("Drag hook %r failed", hook)
-        return True
 
     @property
     def image_view_box(self) -> pg.ViewBox:
