@@ -106,7 +106,7 @@ For color images the profiles show the mean of the R, G and B channels.
 | Left-drag on the image | Pan. |
 | Right-drag | Zoom to the dragged rectangle (or set an ROI in Set mode). |
 | Double-click | Reset the zoom to the full image. |
-| Drag a yellow crosshair line | Move the profile position; lines snap to pixels. |
+| Drag a yellow crosshair line | Move the profile position. Lines snap to pixel edges and profile the pixel row or column just above or left of them. |
 | Hover | Show the pixel position and value in the status bar. |
 
 The profile plots stay aligned with the image when you zoom or pan.

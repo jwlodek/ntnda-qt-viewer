@@ -461,8 +461,8 @@ def test_widget_rescales_views_when_image_shape_changes(
     assert image_vb.state["limits"]["xLimits"] == [0, 3]
     assert image_vb.state["limits"]["yLimits"] == [0, 2]
     assert image_vb.viewRange() == [[0, 3], [0, 2]]
-    cast(MagicMock, widget._h_image_line.setBounds).assert_called_with((0, 1))
-    cast(MagicMock, widget._v_image_line.setBounds).assert_called_with((0, 2))
+    cast(MagicMock, widget._h_image_line.setBounds).assert_called_with((1, 2))
+    cast(MagicMock, widget._v_image_line.setBounds).assert_called_with((1, 3))
     assert (widget._cross_row, widget._cross_col) == (1, 2)
 
 
@@ -1027,7 +1027,8 @@ def test_widget_drag_hooks(mocker: MockerFixture, qapp: QCoreApplication) -> Non
     mocker.patch("ntnda_qt_viewer._widget.NTNDAProvider")
     pan = mocker.patch.object(pyqtgraph.ViewBox, "mouseDragEvent")
     widget = NTNDAViewerWidget("DEV:")
-    widget._current_image = np.zeros((6, 10), dtype=np.uint8)
+    widget._pending_image = np.zeros((6, 10), dtype=np.uint8)
+    widget._refresh_display()
     vb = widget._image_vb
     # Scene and view coordinates coincide for these fake events.
     mocker.patch.object(vb, "mapToView", side_effect=lambda p: p)
@@ -1092,3 +1093,61 @@ def test_widget_image_view_box(mocker: MockerFixture, qapp: QCoreApplication) ->
     vb.addItem(overlay, ignoreBounds=True)
     vb.mouseDoubleClickEvent(mocker.MagicMock())
     assert vb.viewRange() == [[0, 10], [0, 6]]
+
+
+def test_widget_is_freed_when_dropped(qapp: QCoreApplication) -> None:
+    """No reference cycle through Qt children keeps a dropped viewer alive.
+
+    Such a viewer would only be torn down at interpreter exit, possibly after
+    the QApplication, which can segfault.
+    """
+    import gc
+    import weakref
+
+    from ntnda_qt_viewer import NTNDAViewerWidget
+
+    # The real provider: a mock would keep the viewer's slots in its call log.
+    # It opens no connection until connect_stream().
+    widget = NTNDAViewerWidget("DEV:", show_camera_controls=True)
+    widget._pending_image = np.zeros((4, 4), dtype=np.uint16)
+    widget._refresh_display()
+    widget.add_drag_hook(lambda *args: None)
+    widget.add_click_hook(lambda x, y: None)
+    widget._set_roi_mode_enabled(True)
+    widget._rebuild_roi_configuration()
+    ref = weakref.ref(widget)
+    widget.close()
+    del widget
+    gc.collect()
+    assert ref() is None
+
+
+def test_widget_profile_lines_on_bottom_right_pixel_edge(
+    mocker: MockerFixture, qapp: QCoreApplication
+) -> None:
+    from ntnda_qt_viewer import NTNDAViewerWidget
+
+    mocker.patch("ntnda_qt_viewer._widget.NTNDAProvider")
+    widget = NTNDAViewerWidget("DEV:")
+    image = np.arange(20, dtype=np.uint16).reshape(4, 5)
+    widget._pending_image = image
+    widget._refresh_display()
+    h_line, v_line = widget._h_image_line, widget._v_image_line
+
+    # Row/column 0's lines sit on pixel 0's bottom/right edge, inside the image.
+    assert (h_line.value(), v_line.value()) == (1, 1)
+    assert (widget._cross_row, widget._cross_col) == (0, 0)
+
+    # Dragging snaps to pixel edges; the profiled pixel is above/left of the line.
+    h_line.setValue(2.6)
+    v_line.setValue(4.4)
+    assert (h_line.value(), v_line.value()) == (3, 4)
+    assert (widget._cross_row, widget._cross_col) == (2, 3)
+    _, h_profile = widget._h_profile_curve.getData()
+    np.testing.assert_array_equal(h_profile, image[2])
+
+    # The last row/column's lines are on the image's bottom/right border.
+    h_line.setValue(99)
+    v_line.setValue(-5)
+    assert (h_line.value(), v_line.value()) == (4, 1)
+    assert (widget._cross_row, widget._cross_col) == (3, 0)
